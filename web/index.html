@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AppHub</title>
+<script src="themes.js"></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>AppHub</span></div>
+    <nav id="views"></nav>
+    <div class="side-head"><span data-i18n="nav.categories"></span><button id="add-category" class="icon-btn" data-i18n-title="m.addcat">+</button></div>
+    <nav id="categories" class="cat-list"></nav>
+    <button id="open-settings" class="nav-item settings-link"><span class="gear" aria-hidden="true">⚙</span><span class="nav-label" data-i18n="nav.settings"></span></button>
+  </aside>
+
+  <main class="main">
+    <div id="library" class="library">
+      <header class="toolbar">
+        <div class="title-block"><h1 id="title"></h1><span id="count"></span></div>
+        <label class="search"><input id="search" type="search" data-i18n-placeholder="bar.search" data-i18n-aria="bar.search" autocomplete="off" spellcheck="false"></label>
+        <button id="add-app" class="btn" data-i18n="bar.add"></button>
+        <button id="rescan" class="btn"></button>
+        <button id="check" class="btn primary"></button>
+      </header>
+      <div class="content">
+        <section class="table-wrap">
+          <table>
+            <thead><tr id="thead"></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <div id="empty" class="empty" hidden></div>
+        </section>
+        <aside id="detail" class="detail" hidden></aside>
+      </div>
+    </div>
+    <section id="settings" class="settings" hidden></section>
+    <footer class="statusbar"><span id="status-left"></span><span id="status-right"></span></footer>
+  </main>
+</div>
+<div id="modal-root"></div>
+<div id="toasts" role="status" aria-live="polite"></div>
+<script src="i18n.js"></script>
+<script src="i18n_update.js"></script>
+<script src="app.js"></script>
+<script src="updater.js"></script>
+<script src="downloads.js"></script>
+<script src="network.js"></script>
+</body>
+</html>

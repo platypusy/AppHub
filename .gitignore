@@ -1,0 +1,15 @@
+# 个人数据：软件清单、本机路径、加密的 Token 与代理密码
+apphub_data.json
+apphub_data.json.tmp
+catalog.local.json
+
+.venv/
+__pycache__/
+*.pyc
+
+# 构建产物（成品通过 GitHub Releases 发布）
+build/
+dist/
+*.spec
+AppHub.exe
+*.zip
