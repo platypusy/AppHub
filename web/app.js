@@ -1,14 +1,15 @@
 'use strict';
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const STATUS_ORDER = { update: 0, unknown: 1, unchecked: 2, ahead: 3, current: 4, no_release: 5, untracked: 6, missing: 7 };
+const STATUS_ORDER = { update: 0, unknown: 1, unchecked: 2, ahead: 3, current: 4, skipped: 5, no_release: 6, untracked: 7, missing: 8 };
 const VIEWS = ['all', 'github', 'update', 'hidden'];
 const COLUMNS = [['name', 'col-name'], ['category', 'col-category'], ['version', 'col-version'], ['latest', 'col-latest'], ['status', 'col-status']];
 const FALLBACK = '其他';
 
 const S = { items: [], categories: [], view: 'all', category: null, q: '', sort: { key: 'name', dir: 1 }, selected: null,
   icons: {}, requested: new Set(), scan: {}, check: {}, scannedAt: 0, checkedAt: 0, autoChecked: false, lastErrors: {},
-  polling: false, settings: {}, lang: 'zh-Hant', page: 'library', version: '', dataPath: '' };
+  polling: false, settings: {}, lang: 'zh-Hant', page: 'library', version: '', dataPath: '',
+  selfUpdate: null, selfChecking: false, selfError: '' };
 let api = null;
 
 function t(key, vars) {
@@ -89,6 +90,12 @@ function renderNav() {
     return `<div class="nav-row"><button class="nav-item ${inLibrary && S.category === c ? 'active' : ''}" data-category="${esc(c)}"><span class="nav-label" title="${esc(label)}">${esc(label)}</span><span class="nav-count">${n}</span></button>${tools}</div>`;
   }).join('');
   $('#open-settings').classList.toggle('active', S.page === 'settings');
+  const badge = $('#self-update-badge');
+  if (badge) {
+    const has = !!S.selfUpdate?.has_update;
+    badge.hidden = !has;
+    badge.textContent = has ? t('s.newbadge') : '';
+  }
 }
 
 function renderTable() {
@@ -147,8 +154,14 @@ function renderDetail(force = false) {
   <div class="section"><h3>${esc(t('d.version'))}</h3>
     <div class="version-compare"><div class="version-box"><small>${esc(t('d.current'))}</small><b>${esc(x.version || t('unknown'))}</b></div><span class="muted">→</span><div class="version-box"><small>${esc(t('d.latest'))}${x.published ? ' · ' + esc(x.published) : ''}</small><b>${esc(x.latest || '—')}</b></div></div>
     ${x.status === 'update' && x.source === 'steam' ? `<div class="warn">${esc(t('n.steam_update'))}</div>` : ''}
-    ${x.status === 'update' && x.release_url && x.source !== 'steam' && !x.repo ? `<button class="btn small primary" data-url="${esc(x.release_url)}">${esc(t('d.download'))}</button>` : ''}
-    ${x.repo && !x.missing ? `<div class="btn-row"><button class="btn small ${x.status === 'update' ? 'primary' : ''}" data-action="update">${esc(t(x.status === 'update' ? 'u.update' : 'u.choose'))}</button>${x.channel === 'pre' ? `<span class="pill ahead">${esc(t('u.pre'))}</span>` : ''}</div>` : ''}
+    ${x.status === 'skipped' ? `<p class="skip-note">${esc(t('d.skipped_note', { v: x.skipped_version || x.latest }))}</p>` : ''}
+    ${(x.status === 'update' && x.latest) || x.status === 'skipped' || (x.repo && !x.missing) ? `<div class="btn-row">
+      ${x.status === 'update' && x.release_url && x.source !== 'steam' && !x.repo ? `<button class="btn small primary" data-url="${esc(x.release_url)}">${esc(t('d.download'))}</button>` : ''}
+      ${x.repo && !x.missing ? `<button class="btn small ${x.status === 'update' ? 'primary' : ''}" data-action="update">${esc(t(x.status === 'update' ? 'u.update' : 'u.choose'))}</button>` : ''}
+      ${x.status === 'update' && x.latest ? `<button class="btn small" data-action="skip">${esc(t('d.skip'))}</button>` : ''}
+      ${x.status === 'skipped' ? `<button class="btn small" data-action="unskip">${esc(t('d.unskip'))}</button>` : ''}
+      ${x.repo && !x.missing && x.channel === 'pre' ? `<span class="pill ahead">${esc(t('u.pre'))}</span>` : ''}
+    </div>` : ''}
     ${x.release_notes ? `<details style="margin-top:9px"><summary>${esc(t('d.notes'))}</summary><pre class="notes">${esc(x.release_notes)}</pre></details>` : ''}
   </div>
   <div class="section"><h3>${esc(t('d.path'))}</h3>
@@ -217,7 +230,19 @@ function renderSettings() {
     ${downloadSettingsHtml()}
     <div class="settings-group"><h2>${esc(t('s.data'))}</h2><div class="settings-card">
       <div class="setting"><div class="setting-name">${esc(t('s.datafile'))}</div><div class="data-path mono">${esc(S.dataPath)}</div></div>
-      <div class="setting"><div class="setting-name">${esc(t('s.version'))}</div><div class="mono">${esc(S.version)}</div></div>
+      <div class="setting stack"><div class="setting-row"><div class="setting-text"><div class="setting-name">${esc(t('s.version'))}</div>
+        <div class="self-ver"><span class="mono">v${esc(S.version)}</span>${(() => {
+          const su = S.selfUpdate;
+          if (S.selfChecking) return `<span class="muted">${esc(t('s.selfchecking'))}</span>`;
+          if (su?.has_update) return `<span class="pill update">${esc(t('s.selfnew', { v: su.latest }))}</span>`;
+          if (su?.checked_at) return `<span class="pill current">${esc(t('s.selfcurrent'))}</span>`;
+          return '';
+        })()}</div></div>
+        <div class="btn-row" style="margin-top:0">${S.selfUpdate?.has_update ? `<button class="btn small primary" data-self-update="open">${esc(t('s.selfdownload'))}</button><button class="btn small" data-url="${esc(S.selfUpdate.url)}">${esc(t('d.releases'))}</button>` : ''}
+          <button class="btn small" data-self-update="check" ${S.selfChecking ? 'disabled' : ''}>${esc(t(S.selfChecking ? 's.selfchecking' : 's.selfcheck'))}</button></div></div>
+        ${S.selfError ? `<p class="net-result form-error">${esc(errorText(S.selfError))}</p>` : ''}
+        ${S.selfUpdate?.has_update && S.selfUpdate.notes ? `<details style="margin-top:8px"><summary>${esc(t('d.notes'))}</summary><pre class="notes">${esc(S.selfUpdate.notes)}</pre></details>` : ''}
+      </div>
       <div class="setting"><div class="setting-text"><div class="setting-name">${esc(t('s.reset'))}</div><div class="setting-desc">${esc(t('s.resetdesc'))}</div></div><button class="btn danger" data-reset-settings>${esc(t('s.reset'))}</button></div>
     </div></div>
   </div>`;
@@ -241,8 +266,9 @@ function apply(snap) {
   S.items = snap.items; S.categories = snap.categories; S.scan = snap.scan; S.check = snap.check;
   S.scannedAt = snap.scanned_at; S.checkedAt = snap.checked_at;
   const tokenChanged = S.hasToken !== snap.has_token;
-  S.hasToken = snap.has_token; S.tokenFromEnv = snap.token_from_env;
-  if (tokenChanged && S.page === 'settings') renderSettings();
+  const selfChanged = JSON.stringify(S.selfUpdate) !== JSON.stringify(snap.self_update || null);
+  S.hasToken = snap.has_token; S.tokenFromEnv = snap.token_from_env; S.selfUpdate = snap.self_update || null;
+  if ((tokenChanged || selfChanged) && S.page === 'settings') renderSettings();
   if (changed) applySettings(snap.settings);
   if (S.category && !S.categories.includes(S.category)) S.category = null;
   for (const [k, msg] of [['scan', snap.scan.error], ['check', snap.check.error]]) {
@@ -313,6 +339,8 @@ async function detailAction(action) {
   if (action === 'close') { S.selected = null; renderTable(); renderDetail(); return; }
   if (!x) return;
   if (action === 'update') { openUpdater(x); return; }
+  if (action === 'skip' && x.latest) { if (report(await api.update_item(x.id, { skipped_version: x.latest }))) { toast(t('t.skipped', { v: x.latest })); await refresh(); renderDetail(true); } return; }
+  if (action === 'unskip') { if (report(await api.update_item(x.id, { skipped_version: '' }))) { toast(t('t.unskipped')); await refresh(); renderDetail(true); } return; }
   if (action === 'copy' && report(await api.copy_text(x.path))) toast(t('t.copied'));
   if (action === 'locate') report(await api.open_location(x.id));
   if (action === 'hide') { await api.update_item(x.id, { hidden: !x.hidden }); S.selected = null; await refresh(); }
@@ -331,6 +359,20 @@ function bindEvents() {
     else if ('closeSettings' in d) { showLibrary(); renderNav(); }
     else if (d.dl) downloadAction(d.dl);
     else if (d.net || d.netMode) networkAction(d.net, d.netMode);
+    else if (d.selfUpdate === 'check') {
+      S.selfChecking = true; S.selfError = ''; renderSettings();
+      const r = await api.check_self_update(true);
+      S.selfChecking = false;
+      if (r.ok) {
+        S.selfUpdate = r.info;
+        toast(t(r.info.has_update ? 't.selfupdate' : 't.selfcurrent', { v: r.info.latest }));
+      } else S.selfError = r.error;
+      renderNav();
+      if (S.page === 'settings') renderSettings();
+    }
+    else if (d.selfUpdate === 'open') {
+      openUpdater({ id: '__apphub__', name: 'AppHub', repo: S.selfUpdate?.repo || 'platypusy/AppHub', version: S.version, channel: 'stable' });
+    }
     else if ('tokenSave' in d) { const r = await api.set_github_token($('#set-token').value); if (report(r)) { toast(t('t.tokensaved')); await refresh(); renderSettings(); } }
     else if ('tokenClear' in d) { if (report(await api.clear_github_token())) { toast(t('t.tokencleared')); await refresh(); renderSettings(); } }
     else if (d.set) setSetting(d.set, d.set === 'font_scale' ? Number(d.value) : d.value);

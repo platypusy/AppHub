@@ -1,5 +1,5 @@
 'use strict';
-/* 設定頁的「網路」：系統代理、直接連線或自訂 HTTP 代理，並可先測試再儲存。 */
+/* 設定頁的「網路」：系統代理、直接連線或自訂 HTTP / SOCKS5 代理，並可先測試再儲存。 */
 const NET = { info: null, mode: null, result: null, testing: false };
 
 function networkSettingsHtml() {

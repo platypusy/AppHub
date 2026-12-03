@@ -6,14 +6,16 @@
 import base64
 import concurrent.futures as futures
 import ctypes
-import html
-import glob
 import hashlib
+import html
+import http.client
+import ipaddress
 import json
 import os
 import plistlib
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -27,8 +29,13 @@ import winreg
 import zipfile
 from ctypes import wintypes
 
+import glob
 import icons
 import sources
+
+APP_VERSION = "1.6.0"
+APP_REPO = "platypusy/AppHub"
+SELF_ID = "__apphub__"
 
 FROZEN = getattr(sys, "frozen", False)
 APP_DIR = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(os.path.abspath(__file__))
@@ -711,23 +718,157 @@ PRE_WORDS = re.compile(r"alpha|beta|\brc\d*\b|-rc|pre(?:view|release)?\b|nightly
 PROXY = {"mode": "system", "url": "", "user": "", "password": ""}
 
 
+class _ProxyAuthError(OSError):
+    pass
+
+
 def parse_proxy_url(url):
-    """回傳 (正規化網址, 錯誤碼)。只接受 HTTP/HTTPS 代理。"""
+    """回傳 (正規化網址, 錯誤碼)。接受 HTTP/HTTPS 與 SOCKS5/SOCKS5H 代理。"""
     url = (url or "").strip()
     if not url:
         return None, "proxy_invalid"
     if "://" not in url:
         url = "http://" + url
     p = urllib.parse.urlparse(url)
-    if p.scheme.startswith("socks"):
+    scheme = (p.scheme or "").lower()
+    if scheme in ("socks", "socks4", "socks4a"):
         return None, "proxy_socks"
     try:
         port = p.port
     except ValueError:
         port = None
-    if p.scheme not in ("http", "https") or not p.hostname or not port or p.username or p.path not in ("", "/"):
+    if scheme not in ("http", "https", "socks5", "socks5h") or not p.hostname or not port or p.username or p.path not in ("", "/"):
         return None, "proxy_invalid"
-    return f"{p.scheme}://{p.hostname}:{port}", ""
+    host = f"[{p.hostname}]" if ":" in p.hostname else p.hostname
+    return f"{scheme}://{host}:{port}", ""
+
+
+def _recv_exact(sock, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise OSError("SOCKS5 connection closed")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _socks5_connect(dest_host, dest_port, proxy, timeout):
+    """透過 RFC 1928 / RFC 1929 SOCKS5 代理建立 TCP 連線（網域由代理端解析）。"""
+    sock = socket.create_connection((proxy["host"], proxy["port"]), timeout=timeout)
+    try:
+        user, pwd = proxy.get("user") or "", proxy.get("password") or ""
+        methods = b"\x00\x02" if user else b"\x00"
+        sock.sendall(bytes([5, len(methods)]) + methods)
+        ver, method = _recv_exact(sock, 2)
+        if ver != 5:
+            raise OSError("invalid SOCKS5 greeting")
+        if method == 0xFF:
+            raise _ProxyAuthError("SOCKS5 authentication required")
+        if method == 0x02:
+            if not user:
+                raise _ProxyAuthError("SOCKS5 authentication required")
+            ub, pb = user.encode("utf-8"), pwd.encode("utf-8")
+            if len(ub) > 255 or len(pb) > 255:
+                raise _ProxyAuthError("SOCKS5 credentials too long")
+            sock.sendall(bytes([1, len(ub)]) + ub + bytes([len(pb)]) + pb)
+            aver, status = _recv_exact(sock, 2)
+            if aver != 1 or status != 0:
+                raise _ProxyAuthError("SOCKS5 authentication failed")
+        elif method != 0x00:
+            raise OSError(f"unsupported SOCKS5 auth method {method}")
+        try:
+            ip = ipaddress.ip_address(dest_host)
+            addr = (b"\x01" if ip.version == 4 else b"\x04") + ip.packed
+        except ValueError:
+            hb = dest_host.encode("idna")
+            if len(hb) > 255:
+                raise OSError("hostname too long for SOCKS5")
+            addr = b"\x03" + bytes([len(hb)]) + hb
+        sock.sendall(b"\x05\x01\x00" + addr + struct.pack("!H", int(dest_port)))
+        ver, rep, _, atyp = _recv_exact(sock, 4)
+        if ver != 5:
+            raise OSError("invalid SOCKS5 reply")
+        if rep != 0:
+            raise OSError(f"SOCKS5 connect failed (code {rep})")
+        if atyp == 1:
+            _recv_exact(sock, 6)
+        elif atyp == 4:
+            _recv_exact(sock, 18)
+        elif atyp == 3:
+            ln = _recv_exact(sock, 1)[0]
+            _recv_exact(sock, ln + 2)
+        else:
+            raise OSError("invalid SOCKS5 address type")
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def _socks5_conn_factory(base_cls, proxy):
+    class _Socks5Conn(base_cls):
+        def connect(self):
+            raw = _socks5_connect(self.host, self.port, proxy, self.timeout)
+            if issubclass(base_cls, http.client.HTTPSConnection):
+                try:
+                    self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+                except BaseException:
+                    raw.close()
+                    raise
+            else:
+                self.sock = raw
+    return _Socks5Conn
+
+
+class _Socks5HTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, proxy):
+        super().__init__()
+        self._conn = _socks5_conn_factory(http.client.HTTPConnection, proxy)
+
+    def http_open(self, req):
+        return self.do_open(self._conn, req)
+
+
+class _Socks5HTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, proxy, context=None):
+        super().__init__(context=context)
+        self._conn = _socks5_conn_factory(http.client.HTTPSConnection, proxy)
+
+    def https_open(self, req):
+        return self.do_open(self._conn, req, context=self._context)
+
+
+def _parse_socks5_target(url, user="", password=""):
+    p = urllib.parse.urlparse(url if "://" in url else "socks5://" + url)
+    scheme = (p.scheme or "").lower()
+    if scheme not in ("socks5", "socks5h", "socks") or not p.hostname or not p.port:
+        return None
+    u = user or urllib.parse.unquote(p.username or "")
+    pw = password if user else urllib.parse.unquote(p.password or "")
+    return {"host": p.hostname, "port": p.port, "user": u, "password": pw}
+
+
+def _resolve_socks5(cfg=None):
+    cfg = cfg or PROXY
+    mode = cfg.get("mode", "system")
+    if mode == "none":
+        return None
+    if mode == "custom" and cfg.get("url"):
+        p = urllib.parse.urlparse(cfg["url"])
+        if (p.scheme or "").lower() in ("socks5", "socks5h"):
+            return _parse_socks5_target(cfg["url"], cfg.get("user") or "", cfg.get("password") or "")
+        return None
+    found = urllib.request.getproxies()
+    primary = found.get("https") or found.get("http")
+    if primary:
+        if urllib.parse.urlparse(primary).scheme.lower() in ("socks5", "socks5h"):
+            return _parse_socks5_target(primary)
+        return None
+    fallback = found.get("all") or found.get("socks") or ""
+    if fallback:
+        return _parse_socks5_target(fallback)
+    return None
 
 
 def proxy_map(cfg=None):
@@ -737,21 +878,32 @@ def proxy_map(cfg=None):
         return {}
     if cfg.get("mode") == "custom" and cfg.get("url"):
         p = urllib.parse.urlparse(cfg["url"])
+        if (p.scheme or "").lower() in ("socks5", "socks5h"):
+            return {}
         cred = ""
         if cfg.get("user"):
             cred = urllib.parse.quote(cfg["user"], safe="") + ":" + urllib.parse.quote(cfg.get("password") or "", safe="") + "@"
-        url = f"{p.scheme}://{cred}{p.hostname}:{p.port}"
+        host = f"[{p.hostname}]" if ":" in (p.hostname or "") else p.hostname
+        url = f"{p.scheme}://{cred}{host}:{p.port}"
         return {"http": url, "https": url}
     return None
 
 
 def make_opener(*handlers, cfg=None):
+    socks5 = _resolve_socks5(cfg)
+    if socks5:
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            _Socks5HTTPHandler(socks5),
+            _Socks5HTTPSHandler(socks5),
+            *handlers,
+        )
     return urllib.request.build_opener(urllib.request.ProxyHandler(proxy_map(cfg)), *handlers)
 
 
 def system_proxy():
     found = urllib.request.getproxies()
-    return found.get("https") or found.get("http") or ""
+    return found.get("https") or found.get("http") or found.get("all") or found.get("socks") or ""
 
 
 def urlopen_retry(req, timeout=25, attempts=2):
@@ -946,6 +1098,7 @@ class Hub:
             "settings": {**DEFAULT_SETTINGS, **(data.get("settings") or {})},
             "path_overrides": data.get("path_overrides", {}), "secrets": data.get("secrets", {}),
             "download_dir": data.get("download_dir", ""), "downloads": data.get("downloads", []),
+            "self_update": data.get("self_update") or {},
         }
         try:
             stored = self.data["secrets"].get("github_token")
@@ -970,13 +1123,23 @@ class Hub:
             write_json(DATA_PATH, self.data)
 
     # ---------- 視圖
-    def _status(self, item):
+    def _is_skipped(self, latest, skipped):
+        if not skipped or not latest:
+            return False
+        if latest == skipped:
+            return True
+        if latest.startswith("build ") or skipped.startswith("build "):
+            return False
+        return compare_versions(latest, skipped) in (0, -1)
+
+    def _status(self, item, skipped=""):
         if item["missing"]:
             return "missing", item.get("available") or ""
         if item.get("source") == "steam" and item.get("build"):
             if item.get("needs_update"):
                 target = item.get("target_build")
-                return "update", f"build {target}" if target else ""
+                latest = f"build {target}" if target else ""
+                return ("skipped" if self._is_skipped(latest, skipped) else "update"), latest
             return "current", f"build {item['build']}"
         if item["repo"]:
             rel = self.data["releases"].get(item["repo"])
@@ -984,12 +1147,17 @@ class Hub:
                 return "no_release", ""
             if rel and rel.get("tag"):
                 c = compare_versions(item["version"], rel["tag"])
-                return {-1: "update", 0: "current", 1: "ahead"}.get(c, "unknown"), rel["tag"]
+                status = {-1: "update", 0: "current", 1: "ahead"}.get(c, "unknown")
+                if status == "update" and self._is_skipped(rel["tag"], skipped):
+                    status = "skipped"
+                return status, rel["tag"]
             if item.get("available"):
-                return "update", item["available"]
+                latest = item["available"]
+                return ("skipped" if self._is_skipped(latest, skipped) else "update"), latest
             return "unchecked", ""
         if item.get("available"):
-            return "update", item["available"]
+            latest = item["available"]
+            return ("skipped" if self._is_skipped(latest, skipped) else "update"), latest
         return ("current", item["version"]) if item.get("winget_id") else ("untracked", "")
 
     def view(self):
@@ -1009,17 +1177,55 @@ class Hub:
                 item["hidden"] = bool(ov.get("hidden"))
                 item["channel"] = ov.get("channel") or ("pre" if is_prerelease(item["version"]) else "stable")
                 item["channel_auto"] = not ov.get("channel")
+                item["skipped_version"] = ov.get("skipped_version") or ""
                 if ov.get("version"):
                     item["version_source"] = "manual"
                 item["homepage"] = item["homepage"] or (f"https://github.com/{item['repo']}" if item["repo"] else "") \
                     or self.data["homepages"].get(item.get("winget_id"), "")
-                item["status"], item["latest"] = self._status(item)
+                item["status"], item["latest"] = self._status(item, item["skipped_version"])
                 rel = self.data["releases"].get(item["repo"]) if item["repo"] else None
                 item["release_url"] = (rel or {}).get("url") or (f"https://github.com/{item['repo']}/releases" if item["repo"] else "") or item.get("news_url", "")
                 item["published"] = (rel or {}).get("published", "")
                 item["release_notes"] = (rel or {}).get("notes", "")
                 out.append(item)
             return out
+
+    def self_update_state(self):
+        with self.lock:
+            rel = self.data.get("self_update") or {}
+        tag = rel.get("tag") or ""
+        has_update = bool(tag and compare_versions(APP_VERSION, tag) == -1)
+        return {
+            "repo": APP_REPO,
+            "current": APP_VERSION,
+            "latest": tag,
+            "has_update": has_update,
+            "published": rel.get("published") or "",
+            "url": rel.get("url") or f"https://github.com/{APP_REPO}/releases",
+            "notes": rel.get("notes") or "",
+            "checked_at": rel.get("checked") or 0,
+            "state": rel.get("state") or "",
+        }
+
+    def check_self_update(self, force=True):
+        with self.lock:
+            cached = self.data.get("self_update") or None
+        if not force and cached and time.time() - (cached.get("checked") or 0) <= CHECK_TTL and cached.get("v") == 2:
+            return {"ok": True, "info": self.self_update_state()}
+        try:
+            try:
+                result = fetch_release(APP_REPO, cached, False)
+            except RateLimited:
+                result = fetch_release_web(APP_REPO, cached, False)
+        except RateLimited as e:
+            when = time.strftime("%H:%M", time.localtime(e.reset)) if e.reset else ""
+            return {"ok": False, "error": f"rate_limit|{when}"}
+        except (OSError, ValueError, urllib.error.URLError) as e:
+            return {"ok": False, "error": f"self_check_failed|{getattr(e, 'reason', e)}"}
+        with self.lock:
+            self.data["self_update"] = result
+            self.save()
+        return {"ok": True, "info": self.self_update_state()}
 
     def snapshot(self):
         with self.lock:
@@ -1028,7 +1234,8 @@ class Hub:
                     "scan": dict(self.scan_state), "check": dict(self.check_state),
                     "settings": dict(self.data["settings"]),
                     "has_token": bool(os.environ.get("GITHUB_TOKEN") or TOKEN["value"]),
-                    "token_from_env": bool(os.environ.get("GITHUB_TOKEN"))}
+                    "token_from_env": bool(os.environ.get("GITHUB_TOKEN")),
+                    "self_update": self.self_update_state()}
 
     def get(self, item_id):
         return next((x for x in self.view() if x["id"] == item_id), None)
@@ -1076,13 +1283,17 @@ class Hub:
                 repos = [r for r in repos if now - self.data["releases"].get(r, {}).get("checked", 0) > CHECK_TTL
                          or bool(self.data["releases"].get(r, {}).get("pre")) != channels[r]
                          or self.data["releases"].get(r, {}).get("v") != 2]
+            need_self = force or (now - (self.data.get("self_update") or {}).get("checked", 0) > CHECK_TTL)
+            if need_self and not repos:
+                threading.Thread(target=self.check_self_update, args=(force,), daemon=True).start()
+                return False
             self.check_state = {"running": bool(repos), "done": 0, "total": len(repos), "error": ""}
             if not repos:
                 return False
-        threading.Thread(target=self._check, args=(repos, channels), daemon=True).start()
+        threading.Thread(target=self._check, args=(repos, channels, need_self), daemon=True).start()
         return True
 
-    def _check(self, repos, channels):
+    def _check(self, repos, channels, check_self=False):
         error, failed = "", 0
         stop, use_web = threading.Event(), threading.Event()
 
@@ -1116,6 +1327,8 @@ class Hub:
                     elif err:
                         failed += 1
                     self.check_state["done"] += 1
+        if check_self and not stop.is_set():
+            self.check_self_update(True)
         with self.lock:
             if not error and failed:
                 error = f"check_failed|{failed}"
@@ -1197,10 +1410,14 @@ class Hub:
             with opener.open(urllib.request.Request("https://github.com/", method="HEAD", headers={"User-Agent": "AppHub"}), timeout=15):
                 pass
             result["web_ms"] = round((time.time() - start) * 1000)
+        except _ProxyAuthError:
+            return {"ok": False, "error": "net_auth"}
         except urllib.error.HTTPError as e:
             return {"ok": False, "error": "net_auth" if e.code == 407 else f"net_failed|HTTP {e.code}"}
         except (urllib.error.URLError, OSError) as e:
             reason = getattr(e, "reason", e)
+            if isinstance(reason, _ProxyAuthError):
+                return {"ok": False, "error": "net_auth"}
             text = str(reason)
             if isinstance(reason, TimeoutError) or "timed out" in text:
                 return {"ok": False, "error": "net_timeout"}
@@ -1246,6 +1463,12 @@ class Hub:
                     ov.pop("channel", None)
                 else:
                     ov["channel"] = fields["channel"]
+            if "skipped_version" in fields:
+                value = str(fields["skipped_version"] or "").strip()[:60]
+                if value:
+                    ov["skipped_version"] = value
+                else:
+                    ov.pop("skipped_version", None)
             self.save()
         return {"ok": True}
 

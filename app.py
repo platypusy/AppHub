@@ -9,7 +9,7 @@ import webview
 import core
 import updater
 
-APP_VERSION = "1.5.0"
+APP_VERSION = core.APP_VERSION
 WEB_DIR = os.path.join(core.RES_DIR, "web")
 
 
@@ -32,6 +32,9 @@ class Api:
 
     def check_updates(self, force=True):
         return self._hub.start_check(bool(force))
+
+    def check_self_update(self, force=True):
+        return self._hub.check_self_update(bool(force))
 
     def icons(self, ids):
         wanted = set(ids or [])

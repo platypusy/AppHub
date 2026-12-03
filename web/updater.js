@@ -70,8 +70,10 @@ function upReleaseRows() {
   const best = UP.releases.find(r => r.tag === upBest());
   const note = best && ['same', 'older'].includes(best.relation) ? `<p class="muted up-note">${esc(t('u.uptodate'))}</p>` : '';
   return `${note}<div class="rel-list" role="radiogroup" aria-label="${esc(t('u.versions'))}">${list.map(r => {
+    const skipped = UP.item.skipped_version && (r.tag === UP.item.skipped_version || (r.version && upCompare(r.version, UP.item.skipped_version) === 0));
     const badges = [r.tag === upBest() ? `<span class="pill current">${esc(t('u.badge_latest'))}</span>` : '',
       r.prerelease ? `<span class="pill ahead">${esc(t('u.pre'))}</span>` : '',
+      skipped ? `<span class="pill skipped">${esc(t('u.badge_skipped'))}</span>` : '',
       r.relation === 'same' ? `<span class="pill">${esc(t('u.badge_installed'))}</span>` : '',
       r.relation === 'older' ? `<span class="pill older">${esc(t('u.badge_older'))}</span>` : ''].join('');
     return `<label class="rel-row ${r.tag === UP.tag ? 'on' : ''}"><input type="radio" name="up-rel" value="${esc(r.tag)}" ${r.tag === UP.tag ? 'checked' : ''}>
@@ -174,6 +176,7 @@ document.addEventListener('click', async e => {
   if (el.dataset.upChannel) {
     UP.channel = el.dataset.upChannel;
     upSelect(upBest() || upVisible()[0]?.tag || null);
+    if (UP.item.id === '__apphub__') return;
     const r = await api.update_item(UP.item.id, { channel: UP.channel });
     if (report(r)) { await api.check_updates(false); await refresh(); poll(); }
     return;

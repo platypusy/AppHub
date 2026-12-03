@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -490,6 +491,18 @@ class Updater:
         return {"ok": True}
 
     def _item(self, item_id):
+        if item_id == core.SELF_ID:
+            return {
+                "id": core.SELF_ID,
+                "name": "AppHub",
+                "repo": core.APP_REPO,
+                "version": core.APP_VERSION,
+                "detected_version": core.APP_VERSION,
+                "path": core.APP_DIR,
+                "exe": sys.executable if core.FROZEN else "",
+                "source": "portable",
+                "channel": "stable",
+            }
         item = self.hub.get(item_id)
         if not item or not item.get("repo"):
             return None
@@ -648,7 +661,7 @@ class Updater:
         task = self.state()
         if task.get("stage") != "ready" or not os.path.isfile(task.get("file") or ""):
             return {"ok": False, "error": "not_found"}
-        item = self.hub.get(task["item_id"]) or {}
+        item = self._item(task["item_id"]) or {}
         action, path = task["action"], task["file"]
         try:
             if action == "install":
@@ -699,8 +712,9 @@ class Updater:
     def _extract(self, zip_path, target, item_id):
         try:
             extract_zip(zip_path, target)
-            self.hub.set_item_path(item_id, target)
-            self.hub.start_scan()
+            if item_id != core.SELF_ID:
+                self.hub.set_item_path(item_id, target)
+                self.hub.start_scan()
             self._set(stage="extracted", result=target)
         except UnsafeArchive:
             self._set(stage="error", error="unsafe_zip")
