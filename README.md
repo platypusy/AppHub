@@ -54,6 +54,12 @@ python -m venv .venv
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
+## 贡献者
+
+- [@platypusy](https://github.com/platypusy)
+- **Antigravity (Gemini)** — v1.6.0 协作开发（跳过版本、自身检查更新、SOCKS5 代理）
+- **Claude** — v1.5.0 初始版本协作开发
+
 ## 许可证
 
 [MIT](LICENSE)
