@@ -10,11 +10,17 @@
 <body>
 <div class="shell">
   <aside class="sidebar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>AppHub</span></div>
-    <nav id="views"></nav>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div class="brand-info"><span class="brand-name">AppHub</span><span id="brand-ver" class="brand-ver mono"></span></div>
+    </div>
+    <nav id="views" class="nav-group"></nav>
     <div class="side-head"><span data-i18n="nav.categories"></span><button id="add-category" class="icon-btn" data-i18n-title="m.addcat">+</button></div>
     <nav id="categories" class="cat-list"></nav>
-    <button id="open-settings" class="nav-item settings-link"><span class="gear" aria-hidden="true">⚙</span><span class="nav-label" data-i18n="nav.settings"></span><span id="self-update-badge" class="nav-count alert" hidden></span></button>
+    <div class="side-foot">
+      <button id="open-settings" class="nav-item settings-link"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="nav-label" data-i18n="nav.settings"></span><span id="self-update-badge" class="nav-count alert" hidden></span></button>
+      <button id="side-tray" class="icon-btn foot-tray" data-i18n-title="q.to_tray"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 19h14"/></svg></button>
+    </div>
   </aside>
 
   <main class="main">
@@ -24,8 +30,10 @@
         <label class="search"><input id="search" type="search" data-i18n-placeholder="bar.search" data-i18n-aria="bar.search" autocomplete="off" spellcheck="false"></label>
         <button id="add-app" class="btn" data-i18n="bar.add"></button>
         <button id="rescan" class="btn"></button>
+        <button id="bg-update" class="btn" hidden></button>
         <button id="check" class="btn primary"></button>
       </header>
+      <div id="queue-bar" class="queue-bar" hidden></div>
       <div class="content">
         <section class="table-wrap">
           <table>
@@ -47,6 +55,7 @@
 <script src="i18n_update.js"></script>
 <script src="app.js"></script>
 <script src="updater.js"></script>
+<script src="queue.js"></script>
 <script src="downloads.js"></script>
 <script src="network.js"></script>
 </body>

@@ -37,6 +37,8 @@ HIDDEN = re.compile(
 PLAIN_TOKENS = {"win", "windows", "win64", "win32", "x64", "amd64", "x86", "setup", "installer", "portable",
                 "release", "latest", "app", "zip", "exe", "msi", "the"}
 BUSY = ("downloading", "installing", "extracting")
+QUEUE_ACTIVE = ("queued", "resolving", "downloading", "verifying", "extracting")
+QUEUE_TERMINAL = ("extracted", "placed", "installed", "ready", "revealed", "cancelled", "error")
 
 
 # ================================================================ 查詢
@@ -382,6 +384,13 @@ class Updater:
         self.task = {"stage": "idle"}
         self.cancel_flag = threading.Event()
         self.migration = {"running": False, "done": 0, "total": 0, "moved": 0, "failed": 0, "error": ""}
+        self.queue_items = []
+        self.queue_running = False
+        self.queue_cancel = threading.Event()
+        self.queue_cancelled_ids = set()
+        self.on_progress = None
+        self.on_queue_done = None
+        self._last_notify = 0.0
         self._adopt_legacy_downloads()
 
     # ---------- 下載位置
@@ -430,7 +439,7 @@ class Updater:
             os.makedirs(new, exist_ok=True)
         old = self.root()
         with self.lock:
-            if self.task.get("stage") in BUSY or self.migration["running"]:
+            if self.task.get("stage") in BUSY or self.migration["running"] or self._queue_busy_locked():
                 return {"ok": False, "error": "busy"}
             if _norm(new) == _norm(old):
                 return {"ok": True, "info": self.download_info()}
@@ -724,6 +733,364 @@ class Updater:
     def reveal(self):
         task = self.state()
         target = task.get("result") or task.get("file") or task.get("folder") or self.root()
+        if os.path.isdir(target):
+            subprocess.Popen(["explorer", os.path.normpath(target)])
+        elif os.path.exists(target):
+            subprocess.Popen(f'explorer /select,"{os.path.normpath(target)}"')
+        else:
+            return {"ok": False, "error": "not_found"}
+        return {"ok": True}
+
+    # ---------- 後台批次更新佇列
+    def _queue_busy_locked(self):
+        return self.queue_running or any(e["stage"] in QUEUE_ACTIVE or e["stage"] == "installing" for e in self.queue_items)
+
+    def has_active_queue(self):
+        with self.lock:
+            return self.task.get("stage") in BUSY or self._queue_busy_locked()
+
+    def _entry_score(self, e):
+        st = e["stage"]
+        if st in QUEUE_TERMINAL:
+            return 100
+        if st == "installing":
+            return 95
+        if st in ("verifying", "extracting"):
+            return 92
+        if st == "downloading":
+            if e["total"] > 0:
+                return max(6, min(90, 5 + int(e["received"] * 85 / e["total"])))
+            return 30
+        if st == "resolving":
+            return 5
+        return 0
+
+    def queue_state(self):
+        with self.lock:
+            items = [dict(e) for e in self.queue_items]
+            running = self.queue_running
+        total = len(items)
+        done = sum(1 for e in items if e["stage"] in QUEUE_TERMINAL)
+        percent = round(sum(self._entry_score(e) for e in items) / total) if total else 0
+        counts = {
+            "completed": sum(1 for e in items if e["stage"] in ("extracted", "placed", "installed", "revealed")),
+            "ready": sum(1 for e in items if e["stage"] == "ready"),
+            "failed": sum(1 for e in items if e["stage"] == "error"),
+            "cancelled": sum(1 for e in items if e["stage"] == "cancelled"),
+            "active": sum(1 for e in items if e["stage"] in ("resolving", "downloading", "verifying", "extracting", "installing")),
+            "queued": sum(1 for e in items if e["stage"] == "queued"),
+        }
+        return {"running": running, "total": total, "done": done, "percent": percent, "counts": counts, "items": items}
+
+    def _notify_progress(self, force=False):
+        now = time.monotonic()
+        if not force and now - self._last_notify < 0.25:
+            return
+        self._last_notify = now
+        cb = self.on_progress
+        if cb:
+            try:
+                cb(self.queue_state())
+            except Exception:
+                pass
+
+    def _set_queue_entry(self, entry, **kw):
+        with self.lock:
+            entry.update(kw)
+            if entry["stage"] == "downloading" and entry["total"] > 0:
+                entry["percent"] = min(100, round(entry["received"] * 100 / entry["total"]))
+            elif entry["stage"] in QUEUE_TERMINAL:
+                entry["percent"] = 100 if entry["stage"] not in ("cancelled", "error") else entry.get("percent", 0)
+        self._notify_progress(force=("stage" in kw))
+
+    def enqueue(self, specs):
+        """加入一或多個軟體到後台更新佇列。specs 可為 item_id 字串或 {item_id, tag?, asset?}。"""
+        if not specs:
+            return {"ok": False, "error": "not_found"}
+        added = 0
+        with self.lock:
+            if self.migration["running"]:
+                return {"ok": False, "error": "busy"}
+            # 若上一輪佇列已完全結束，先保留待安裝項、清除已終止的舊紀錄以免混雜
+            if not self.queue_running and self.queue_items:
+                self.queue_items = [e for e in self.queue_items if e["stage"] in ("ready", "installing")]
+            existing_ids = {e["item_id"] for e in self.queue_items if e["stage"] not in ("cancelled", "error", "extracted", "placed", "installed", "revealed")}
+            for spec in specs:
+                if isinstance(spec, str):
+                    item_id, tag, asset_name = spec, "", ""
+                else:
+                    item_id = (spec or {}).get("item_id") or ""
+                    tag = (spec or {}).get("tag") or ""
+                    asset_name = (spec or {}).get("asset") or ""
+                if not item_id or item_id in existing_ids:
+                    continue
+                item = self._item(item_id)
+                if not item:
+                    continue
+                self.queue_cancelled_ids.discard(item_id)
+                self.queue_items.append({
+                    "item_id": item_id,
+                    "name": item["name"],
+                    "repo": item["repo"],
+                    "from_version": item.get("version") or "",
+                    "tag": tag or item.get("latest") or "",
+                    "want_tag": tag,
+                    "want_asset": asset_name,
+                    "asset": asset_name,
+                    "action": "",
+                    "kind": "",
+                    "stage": "queued",
+                    "received": 0,
+                    "total": 0,
+                    "percent": 0,
+                    "file": "",
+                    "folder": "",
+                    "result": "",
+                    "hash": "",
+                    "signature": None,
+                    "error": "",
+                })
+                existing_ids.add(item_id)
+                added += 1
+            if not added:
+                return {"ok": True, "added": 0, "queue": self.queue_state()}
+            start_worker = not self.queue_running
+            if start_worker:
+                self.queue_running = True
+                self.queue_cancel.clear()
+        self._notify_progress(force=True)
+        if start_worker:
+            threading.Thread(target=self._queue_worker, daemon=True).start()
+        return {"ok": True, "added": added, "queue": self.queue_state()}
+
+    def cancel_queue(self, item_id=None):
+        with self.lock:
+            if item_id:
+                self.queue_cancelled_ids.add(item_id)
+                for e in self.queue_items:
+                    if e["item_id"] == item_id and e["stage"] == "queued":
+                        e["stage"] = "cancelled"
+                        e["error"] = "cancelled"
+            else:
+                self.queue_cancel.set()
+                for e in self.queue_items:
+                    if e["stage"] == "queued":
+                        e["stage"] = "cancelled"
+                        e["error"] = "cancelled"
+        self._notify_progress(force=True)
+        return {"ok": True, "queue": self.queue_state()}
+
+    def clear_queue(self):
+        with self.lock:
+            self.queue_items = [e for e in self.queue_items if e["stage"] in QUEUE_ACTIVE or e["stage"] == "installing"]
+        self._notify_progress(force=True)
+        return {"ok": True, "queue": self.queue_state()}
+
+    def _queue_worker(self):
+        need_scan = False
+        try:
+            while True:
+                with self.lock:
+                    entry = next((e for e in self.queue_items if e["stage"] == "queued"), None)
+                    if not entry:
+                        self.queue_running = False
+                        break
+                if self.queue_cancel.is_set() or entry["item_id"] in self.queue_cancelled_ids:
+                    self._set_queue_entry(entry, stage="cancelled", error="cancelled")
+                    continue
+                if self._process_queue_entry(entry):
+                    need_scan = True
+        finally:
+            with self.lock:
+                self.queue_running = False
+            if need_scan:
+                self.hub.start_scan()
+            snap = self.queue_state()
+            self._notify_progress(force=True)
+            cb = self.on_queue_done
+            if cb and snap["total"] > 0:
+                try:
+                    cb(snap)
+                except Exception:
+                    pass
+
+    def _resolve_queue_asset(self, item, entry):
+        want_tag = entry.get("want_tag") or ""
+        want_asset = entry.get("want_asset") or ""
+        if want_tag and want_asset:
+            rel = self.listings.get(item["id"], {}).get(want_tag)
+            asset = next((a for a in (rel or {}).get("assets") or [] if a["name"] == want_asset), None)
+            if asset:
+                return want_tag, asset, None
+        lst = self.listing(item["id"])
+        if not lst.get("ok"):
+            return "", None, lst.get("error") or "lookup_failed"
+        tag = want_tag or (lst["best_pre"] if item.get("channel") == "pre" else lst["best_stable"])
+        if not tag and lst["releases"]:
+            tag = lst["releases"][0]["tag"]
+        rel = next((r for r in lst["releases"] if r["tag"] == tag), None)
+        if not rel:
+            return "", None, "not_found"
+        assets = rel.get("assets")
+        if assets is None:
+            res = self.assets(item["id"], tag)
+            if not res.get("ok"):
+                return tag, None, res.get("error") or "lookup_failed"
+            assets = res["assets"]
+        if want_asset:
+            asset = next((a for a in assets if a["name"] == want_asset), None)
+        else:
+            asset = next((a for a in assets if a.get("recommended")), None) or next((a for a in assets if not a.get("hidden")), None)
+        if not asset:
+            return tag, None, "no_assets"
+        return tag, asset, None
+
+    def _process_queue_entry(self, entry):
+        item_id = entry["item_id"]
+        item = self._item(item_id)
+        if not item:
+            self._set_queue_entry(entry, stage="error", error="not_found")
+            return False
+        self._set_queue_entry(entry, stage="resolving")
+        tag, asset, err = self._resolve_queue_asset(item, entry)
+        if err or not asset:
+            self._set_queue_entry(entry, stage="error", error=err or "no_assets")
+            return False
+        if not valid_asset_url(asset["url"], item["repo"]):
+            self._set_queue_entry(entry, stage="error", error="untrusted_host")
+            return False
+        if self.queue_cancel.is_set() or item_id in self.queue_cancelled_ids:
+            self._set_queue_entry(entry, stage="cancelled", error="cancelled")
+            return False
+
+        folder = os.path.join(self.root(), safe_filename(item["repo"].replace("/", "_")), safe_filename(tag))
+        self._set_queue_entry(entry, stage="downloading", tag=tag, asset=asset["name"], action=asset["action"],
+                              kind=asset["kind"], folder=folder, received=0, total=asset.get("size") or 0, percent=0)
+        part = ""
+        try:
+            os.makedirs(folder, exist_ok=True)
+            final = os.path.join(folder, safe_filename(asset["name"]))
+            part = final + ".part"
+            opener = core.make_opener(_SafeRedirect)
+            req = urllib.request.Request(asset["url"], headers={"User-Agent": "AppHub", "Accept": "application/octet-stream"})
+            sha = hashlib.sha256()
+            with opener.open(req, timeout=30) as resp:
+                if not trusted_url(resp.geturl()):
+                    raise urllib.error.URLError("untrusted_host")
+                total = int(resp.headers.get("Content-Length") or 0) or asset.get("size") or 0
+                self._set_queue_entry(entry, total=total)
+                received = 0
+                with open(part, "wb") as out:
+                    while True:
+                        if self.queue_cancel.is_set() or item_id in self.queue_cancelled_ids:
+                            raise InterruptedError
+                        chunk = resp.read(1 << 18)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        sha.update(chunk)
+                        received += len(chunk)
+                        self._set_queue_entry(entry, received=received)
+            self._set_queue_entry(entry, stage="verifying")
+            expected = (asset.get("digest") or "").lower()
+            if expected.startswith("sha256:"):
+                if sha.hexdigest() != expected.split(":", 1)[1]:
+                    os.remove(part)
+                    self._set_queue_entry(entry, stage="error", error="hash_mismatch")
+                    return False
+                hash_state = "verified"
+            else:
+                hash_state = "unavailable"
+            os.replace(part, final)
+            mark_from_internet(final, asset["url"], item["repo"])
+            sig = signature(final) if asset_kind(final) in ("exe", "msi", "msix") else None
+            self._remember(final)
+
+            action = asset["action"]
+            if action == "extract":
+                current = (item.get("path") or "").rstrip("\\/")
+                if os.path.isdir(current):
+                    self._set_queue_entry(entry, stage="extracting", file=final, hash=hash_state, signature=sig)
+                    target = unique_path(os.path.join(os.path.dirname(current), new_folder_name(
+                        os.path.basename(current), item.get("detected_version") or item.get("version") or "", tag)))
+                    extract_zip(final, target)
+                    if item_id != core.SELF_ID:
+                        self.hub.set_item_path(item_id, target)
+                    self._set_queue_entry(entry, stage="extracted", file=final, result=target, hash=hash_state, signature=sig)
+                    return item_id != core.SELF_ID
+            elif action == "place":
+                current = item.get("path") or ""
+                if os.path.isfile(current):
+                    dest = unique_path(os.path.join(os.path.dirname(current), os.path.basename(final)))
+                    shutil.copy2(final, dest)
+                    mark_from_internet(dest, "https://github.com/" + item["repo"], item["repo"])
+                    if item_id != core.SELF_ID:
+                        self.hub.set_item_path(item_id, dest)
+                    self._set_queue_entry(entry, stage="placed", file=final, result=dest, hash=hash_state, signature=sig)
+                    return item_id != core.SELF_ID
+
+            # 安裝程式或無法自動解壓的格式：遵循不靜默安裝原則，標記為就緒待使用者確認
+            self._set_queue_entry(entry, stage="ready", file=final, result=final, hash=hash_state, signature=sig)
+            return False
+        except InterruptedError:
+            if part and os.path.exists(part):
+                os.remove(part)
+            self._set_queue_entry(entry, stage="cancelled", error="cancelled")
+            return False
+        except UnsafeArchive:
+            self._set_queue_entry(entry, stage="error", error="unsafe_zip")
+            return False
+        except urllib.error.URLError as e:
+            if part and os.path.exists(part):
+                os.remove(part)
+            reason = str(getattr(e, "reason", e))
+            self._set_queue_entry(entry, stage="error",
+                                  error="untrusted_host" if "untrusted_host" in reason else f"download_failed|{reason}")
+            return False
+        except (OSError, ValueError, zipfile.BadZipFile, RuntimeError) as e:
+            if part and os.path.exists(part):
+                os.remove(part)
+            self._set_queue_entry(entry, stage="error", error=f"download_failed|{e}")
+            return False
+
+    def run_queue_item(self, item_id):
+        """啟動佇列中已下載就緒的安裝程式（由使用者主動點擊觸發，不做靜默安裝）。"""
+        with self.lock:
+            entry = next((e for e in self.queue_items if e["item_id"] == item_id), None)
+            if not entry or entry["stage"] != "ready":
+                return {"ok": False, "error": "not_found"}
+            path, action, kind = entry.get("file") or "", entry.get("action") or "", entry.get("kind") or ""
+        if not os.path.isfile(path):
+            return {"ok": False, "error": "not_found"}
+        try:
+            if action == "install":
+                if kind == "msi":
+                    handle = shell_run("msiexec.exe", f'/i "{path}"')
+                else:
+                    handle = shell_run(path, cwd=os.path.dirname(path))
+                self._set_queue_entry(entry, stage="installing")
+                threading.Thread(target=self._wait_queue_installer, args=(entry, handle), daemon=True).start()
+                return {"ok": True}
+            subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+            self._set_queue_entry(entry, stage="revealed", result=path)
+            return {"ok": True}
+        except OSError as e:
+            self._set_queue_entry(entry, stage="error", error=f"launch_failed|{e}")
+            return {"ok": False, "error": f"launch_failed|{e}"}
+
+    def _wait_queue_installer(self, entry, handle):
+        if handle:
+            _k32.WaitForSingleObject(handle, 0xFFFFFFFF)
+            _k32.CloseHandle(handle)
+        self.hub.start_scan()
+        self._set_queue_entry(entry, stage="installed")
+
+    def reveal_queue_item(self, item_id):
+        with self.lock:
+            entry = next((e for e in self.queue_items if e["item_id"] == item_id), None)
+            target = (entry or {}).get("result") or (entry or {}).get("file") or (entry or {}).get("folder") or ""
+        if not target:
+            return {"ok": False, "error": "not_found"}
         if os.path.isdir(target):
             subprocess.Popen(["explorer", os.path.normpath(target)])
         elif os.path.exists(target):

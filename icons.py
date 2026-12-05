@@ -12,13 +12,86 @@ import json
 import os
 import re
 import struct
+import threading
 import zipfile
 import zlib
 
-from PIL import Image, ImageDraw
+_PIL = None
+
+
+def _pil():
+    global _PIL
+    if _PIL is None:
+        from PIL import Image, ImageDraw
+        _PIL = (Image, ImageDraw)
+    return _PIL
+
 
 SIZE = 64
+_CACHE_MAX = 450
 _cache = {}
+_disk_cache = None
+_disk_dirty = False
+_disk_lock = threading.Lock()
+_disk_timer = None
+_CACHE_FILE = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "AppHub", "icon_cache.json")
+
+
+def _load_disk_cache():
+    global _disk_cache
+    if _disk_cache is not None:
+        return _disk_cache
+    with _disk_lock:
+        if _disk_cache is not None:
+            return _disk_cache
+        try:
+            with open(_CACHE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                _disk_cache = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            _disk_cache = {}
+        return _disk_cache
+
+
+def _flush_disk_cache():
+    global _disk_dirty, _disk_timer
+    with _disk_lock:
+        _disk_timer = None
+        if not _disk_dirty or _disk_cache is None:
+            return
+        _disk_dirty = False
+        if len(_disk_cache) > _CACHE_MAX:
+            keys = list(_disk_cache.keys())[-_CACHE_MAX:]
+            snap = {k: _disk_cache[k] for k in keys}
+            _disk_cache.clear()
+            _disk_cache.update(snap)
+        else:
+            snap = dict(_disk_cache)
+    try:
+        os.makedirs(os.path.dirname(_CACHE_FILE), exist_ok=True)
+        tmp = _CACHE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(snap, f, separators=(",", ":"))
+        os.replace(tmp, _CACHE_FILE)
+    except OSError:
+        pass
+
+
+def _schedule_disk_flush():
+    global _disk_dirty, _disk_timer
+    with _disk_lock:
+        _disk_dirty = True
+        if _disk_timer is None:
+            _disk_timer = threading.Timer(1.5, _flush_disk_cache)
+            _disk_timer.daemon = True
+            _disk_timer.start()
+
+
+def _path_mtime(path):
+    try:
+        return int(os.path.getmtime(path))
+    except OSError:
+        return 0
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _k32.LoadLibraryExW.restype = ctypes.c_void_p
 _k32.LoadLibraryExW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint]
@@ -94,6 +167,7 @@ def _pe_icon(path, index=0):
 def _decode(raw):
     if not raw:
         return None
+    Image, _ = _pil()
     try:
         im = Image.open(io.BytesIO(raw))
         if getattr(im, "format", "") == "ICO":
@@ -145,6 +219,7 @@ def _decode_cgbi(raw):
             prev = row
         for i in range(0, len(out), 4):
             out[i], out[i + 2] = out[i + 2], out[i]
+        Image, _ = _pil()
         return Image.frombytes("RGBA", (width, height), bytes(out))
     except Exception:
         return None
@@ -254,6 +329,7 @@ def _usable(im):
 
 def _legible(im):
     """純白或純黑的透明圖示放到對比底色上，讓它在深淺主題都看得見。"""
+    Image, ImageDraw = _pil()
     pixels = list(im.resize((32, 32), Image.BILINEAR).getdata())
     solid = [p for p in pixels if p[3] > 128]
     if not solid or len(solid) / len(pixels) > 0.72:
@@ -275,6 +351,7 @@ def _legible(im):
 
 
 def _to_uri(im):
+    Image, _ = _pil()
     im = im.copy()
     bbox = im.getchannel("A").getbbox()
     if bbox:
@@ -289,15 +366,30 @@ def _to_uri(im):
 
 
 def uri(candidates):
-    """回傳第一個可用來源的 data URI。"""
+    """回傳第一個可用來源的 data URI（優先命中磁碟快取以降低 CPU 與重啟延遲）。"""
+    disk = _load_disk_cache()
     for candidate in candidates or []:
-        key = (candidate.get("k"), os.path.normcase(candidate.get("p") or ""), candidate.get("i") or 0)
+        path = candidate.get("p") or ""
+        kind = candidate.get("k")
+        idx = int(candidate.get("i") or 0)
+        key = (kind, os.path.normcase(path), idx)
         if key not in _cache:
-            try:
-                im = load(candidate)
-                _cache[key] = _to_uri(im) if _usable(im) else None
-            except Exception:
-                _cache[key] = None
+            dkey = f"{kind}|{key[1]}|{idx}"
+            mtime = _path_mtime(path) if path else 0
+            hit = disk.get(dkey) if mtime else None
+            if hit and hit.get("m") == mtime:
+                _cache[key] = hit.get("u")
+            else:
+                try:
+                    im = load(candidate)
+                    val = _to_uri(im) if _usable(im) else None
+                except Exception:
+                    val = None
+                _cache[key] = val
+                if mtime and val:
+                    with _disk_lock:
+                        disk[dkey] = {"m": mtime, "u": val}
+                    _schedule_disk_flush()
         if _cache[key]:
             return _cache[key]
     return None

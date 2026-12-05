@@ -6,7 +6,49 @@ const VIEWS = ['all', 'github', 'update', 'hidden'];
 const COLUMNS = [['name', 'col-name'], ['category', 'col-category'], ['version', 'col-version'], ['latest', 'col-latest'], ['status', 'col-status']];
 const FALLBACK = '其他';
 
-const S = { items: [], categories: [], view: 'all', category: null, q: '', sort: { key: 'name', dir: 1 }, selected: null,
+const SVG_ATTR = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"';
+const NAV_SVG = {
+  all: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  github: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3v-2M12 13.5v2"/>',
+  update: '<circle cx="12" cy="12" r="9"/><path d="M12 16V8"/><path d="m8.5 11.5 3.5-3.5 3.5 3.5"/>',
+  hidden: '<path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-5 0-9.27-3.11-11-8a11.8 11.8 0 0 1 3.06-4.94"/><path d="M9.9 4.24A10.9 10.9 0 0 1 12 4c5 0 9.27 3.11 11 8a11.7 11.7 0 0 1-1.67 2.95"/><path d="M1 1l22 22"/>',
+};
+const ICON_LIB = {
+  tag: '<path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V4h9l8.6 8.6a1.1 1.1 0 0 1 0 .8z"/><circle cx="7.5" cy="8.5" r="1.2" fill="currentColor"/>',
+  sparkles: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/>',
+  briefcase: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 9h8M8 13h5M8 17h3"/>',
+  book: '<path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H11v17H4.5A2.5 2.5 0 0 0 2 22V5.5z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H13v17h6.5a2.5 2.5 0 0 1 2.5 2V5.5z"/>',
+  play: '<circle cx="12" cy="12" r="9"/><polygon points="10 8.5 16 12 10 15.5 10 8.5" fill="currentColor" stroke="none"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  sliders: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.2" fill="var(--surface-2)"/><circle cx="15" cy="17" r="2.2" fill="var(--surface-2)"/>',
+  zap: '<polygon points="13 2 4 14 12 14 11 22 20 10 12 10 13 2"/>',
+  gamepad: '<rect x="2.5" y="7" width="19" height="10" rx="4.5"/><path d="M7.5 10v4M5.5 12h4"/><circle cx="16.5" cy="10.8" r=".9" fill="currentColor"/><circle cx="18.2" cy="13" r=".9" fill="currentColor"/>',
+  phone: '<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18h2"/>',
+  code: '<polyline points="8 8 3 12 8 16"/><polyline points="16 8 21 12 16 16"/><line x1="14" y1="5" x2="10" y2="19"/>',
+  chat: '<path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.5 8.5 0 0 1-3.8-.9L3 20.5l1.5-4.7A8.4 8.4 0 1 1 21 11.5z"/>',
+  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>',
+  school: '<path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c0 1.7 2.7 3 6 3s6-1.3 6-3v-5"/>',
+  palette: '<path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4.5A4.5 4.5 0 0 0 12 3z"/><circle cx="7.5" cy="10.5" r="1" fill="currentColor"/><circle cx="10.5" cy="7.5" r="1" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1" fill="currentColor"/>',
+  shield: '<path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"/>',
+  cloud: '<path d="M17.5 19H7a4.5 4.5 0 0 1-.4-9A6 6 0 0 1 18.2 11a3.8 3.8 0 0 1-.7 8z"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"/><circle cx="12" cy="14" r="3.2"/>',
+  wrench: '<path d="M14.7 6.3a4.5 4.5 0 0 0-5.4 6.4L3 19l2 2 6.3-6.3a4.5 4.5 0 0 0 6.4-5.4l-2.6 2.6-3-3 2.6-2.6z"/>',
+  star: '<polygon points="12 3 14.9 8.9 21.4 9.8 16.7 14.4 17.8 20.9 12 17.8 6.2 20.9 7.3 14.4 2.6 9.8 9.1 8.9 12 3"/>',
+  rocket: '<path d="M14 4c3 0 6 1 6 6-3 3-6 5-10 6l-2-2c1-4 3-7 6-10z"/><path d="M9 15l-4 4M5 12l-2 2 4 4M12 19l-2 2-4-4"/>',
+  archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 13h4"/>',
+};
+const DEFAULT_CAT_ICON = {
+  'AI 工具': 'sparkles', '效率辦公': 'briefcase', '閱讀翻譯': 'book', '影音媒體': 'play',
+  '網路連線': 'globe', '系統工具': 'sliders', '遊戲輔助': 'zap', '遊戲': 'gamepad',
+  '行動裝置': 'phone', '開發工具': 'code', '通訊社交': 'chat', '硬體驅動': 'cpu', '其他': 'folder',
+};
+const navIcon = body => `<span class="nav-ico" aria-hidden="true"><svg ${SVG_ATTR}>${body}</svg></span>`;
+const catIconId = c => S.categoryIcons?.[c] || DEFAULT_CAT_ICON[c] || 'tag';
+const catIconSvg = c => ICON_LIB[catIconId(c)] || ICON_LIB.tag;
+
+const S = { items: [], categories: [], categoryIcons: {}, view: 'all', category: null, q: '', sort: { key: 'name', dir: 1 }, selected: null,
   icons: {}, requested: new Set(), scan: {}, check: {}, scannedAt: 0, checkedAt: 0, autoChecked: false, lastErrors: {},
   polling: false, settings: {}, lang: 'zh-Hant', page: 'library', version: '', dataPath: '',
   selfUpdate: null, selfChecking: false, selfError: '' };
@@ -81,13 +123,13 @@ function renderNav() {
   const inLibrary = S.page === 'library';
   if (S.view === 'github' && S.settings.show_non_github === false) S.view = 'all';
   $('#views').innerHTML = VIEWS.filter(id => id !== 'github' || S.settings.show_non_github !== false).map(id => `<div class="nav-row"><button class="nav-item ${inLibrary && S.view === id && !S.category ? 'active' : ''}" data-view="${id}">
-    <span class="nav-label">${esc(t('nav.' + id))}</span><span class="nav-count ${id === 'update' && counts[id] ? 'alert' : ''}">${counts[id]}</span></button></div>`).join('');
+    ${navIcon(NAV_SVG[id] || NAV_SVG.all)}<span class="nav-label">${esc(t('nav.' + id))}</span><span class="nav-count ${id === 'update' && counts[id] ? 'alert' : ''}">${counts[id]}</span></button></div>`).join('');
   const base = S.view === 'hidden' ? scoped.filter(x => x.hidden) : visible;
   $('#categories').innerHTML = S.categories.map(c => {
     const n = base.filter(x => x.category === c).length;
     const label = catName(c);
     const tools = c === FALLBACK ? '' : `<span class="cat-actions"><button class="icon-btn" data-rename="${esc(c)}" title="${esc(t('m.renamecat'))}" aria-label="${esc(t('m.renamecat'))}: ${esc(label)}">✎</button><button class="icon-btn" data-remove-cat="${esc(c)}" title="${esc(t('m.delete'))}" aria-label="${esc(t('m.delete'))}: ${esc(label)}">×</button></span>`;
-    return `<div class="nav-row"><button class="nav-item ${inLibrary && S.category === c ? 'active' : ''}" data-category="${esc(c)}"><span class="nav-label" title="${esc(label)}">${esc(label)}</span><span class="nav-count">${n}</span></button>${tools}</div>`;
+    return `<div class="nav-row"><button class="nav-item ${inLibrary && S.category === c ? 'active' : ''}" data-category="${esc(c)}">${navIcon(catIconSvg(c))}<span class="nav-label" title="${esc(label)}">${esc(label)}</span><span class="nav-count">${n}</span></button>${tools}</div>`;
   }).join('');
   $('#open-settings').classList.toggle('active', S.page === 'settings');
   const badge = $('#self-update-badge');
@@ -117,10 +159,15 @@ function renderTable() {
   requestIcons(list);
 }
 
-function requestIcons(list) {
-  const ids = list.filter(x => x.icon_src?.length && !S.requested.has(x.id)).slice(0, 30).map(x => x.id);
-  if (!ids.length) return;
-  ids.forEach(id => S.requested.add(id));
+let iconObserver = null;
+const iconPending = new Set();
+let iconFlushTimer = null;
+
+function flushIconQueue() {
+  iconFlushTimer = null;
+  if (!iconPending.size || document.hidden) return;
+  const ids = [...iconPending].slice(0, 24);
+  ids.forEach(id => { iconPending.delete(id); S.requested.add(id); });
   api.icons(ids).then(map => {
     Object.assign(S.icons, map);
     ids.forEach(id => {
@@ -128,8 +175,40 @@ function requestIcons(list) {
       if (cell && map[id]) cell.innerHTML = `<img src="${esc(map[id])}" alt="">`;
     });
     if (map[S.selected]) renderDetail(true);
-    requestIcons(S.items.filter(matches));
+    if (iconPending.size) iconFlushTimer = setTimeout(flushIconQueue, 20);
   }).catch(() => {});
+}
+
+function queueIconIds(ids) {
+  let added = false;
+  for (const id of ids) {
+    if (!S.requested.has(id) && !S.icons[id]) { iconPending.add(id); added = true; }
+  }
+  if (added && !iconFlushTimer) iconFlushTimer = setTimeout(flushIconQueue, 25);
+}
+
+function requestIcons(list) {
+  const need = new Set(list.filter(x => x.icon_src?.length && !S.requested.has(x.id) && !S.icons[x.id]).map(x => x.id));
+  if (!need.size) return;
+  if (typeof IntersectionObserver !== 'function') { queueIconIds([...need].slice(0, 30)); return; }
+  if (!iconObserver) {
+    iconObserver = new IntersectionObserver(entries => {
+      const visibleIds = [];
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          const id = entry.target.dataset.id;
+          iconObserver.unobserve(entry.target);
+          if (id) visibleIds.push(id);
+        }
+      }
+      if (visibleIds.length) queueIconIds(visibleIds);
+    }, { root: $('.table-wrap'), rootMargin: '180px 0px' });
+  } else {
+    iconObserver.disconnect();
+  }
+  document.querySelectorAll('#rows tr[data-id]').forEach(tr => {
+    if (need.has(tr.dataset.id)) iconObserver.observe(tr);
+  });
 }
 
 function renderDetail(force = false) {
@@ -253,7 +332,7 @@ function renderPage() {
   $('#settings').hidden = !inSettings;
   if (inSettings) renderSettings();
 }
-function renderAll() { renderStatic(); renderNav(); renderTable(); renderDetail(); renderStatus(); }
+function renderAll() { renderStatic(); renderNav(); renderTable(); renderDetail(); renderStatus(); if (typeof renderQueueBar === 'function') renderQueueBar(); }
 
 function applySettings(settings) {
   S.settings = settings;
@@ -263,7 +342,7 @@ function applySettings(settings) {
 function apply(snap) {
   const changed = JSON.stringify(snap.settings) !== JSON.stringify(S.settings);
   if (S.scan.running && !snap.scan.running) S.requested = new Set(Object.keys(S.icons));
-  S.items = snap.items; S.categories = snap.categories; S.scan = snap.scan; S.check = snap.check;
+  S.items = snap.items; S.categories = snap.categories; S.categoryIcons = snap.category_icons || {}; S.scan = snap.scan; S.check = snap.check;
   S.scannedAt = snap.scanned_at; S.checkedAt = snap.checked_at;
   const tokenChanged = S.hasToken !== snap.has_token;
   const selfChanged = JSON.stringify(S.selfUpdate) !== JSON.stringify(snap.self_update || null);
@@ -284,7 +363,8 @@ async function poll() {
   S.polling = true;
   try {
     for (;;) {
-      await new Promise(r => setTimeout(r, 650));
+      await new Promise(r => setTimeout(r, document.hidden ? 2200 : 650));
+      if (document.hidden) continue;
       await refresh();
       if (!S.scan.running && !S.autoChecked) {
         S.autoChecked = true;
@@ -307,15 +387,25 @@ function modal({ title, text = '', fields = [], submit, danger = false, onSubmit
   const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); };
   const onKey = e => { if (e.key === 'Escape') close(); };
   root.innerHTML = `<div class="overlay"><form class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h2>${esc(title)}</h2>${text ? `<p>${esc(text)}</p>` : ''}
-    ${fields.map(f => `<label class="field"><span>${esc(f.label)}</span>${f.options
+    ${fields.map(f => `<div class="field"><span>${esc(f.label)}</span>${f.icons
+      ? `<input type="hidden" name="${f.name}" value="${esc(f.value || 'tag')}"><div class="icon-picker" role="radiogroup" aria-label="${esc(f.label)}">${Object.entries(ICON_LIB).map(([id, svg]) =>
+        `<button type="button" class="icon-opt" data-icon-field="${f.name}" data-icon-val="${id}" aria-pressed="${id === (f.value || 'tag')}" title="${id}"><svg ${SVG_ATTR}>${svg}</svg></button>`).join('')}</div>`
+      : f.options
       ? `<select name="${f.name}">${f.options.map(o => `<option value="${esc(o.value)}" ${o.value === f.value ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`
       : f.pick ? `<span class="input-row"><input name="${f.name}" value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" spellcheck="false"><button type="button" class="btn" data-pick="${f.name}">${esc(t('m.file'))}</button><button type="button" class="btn" data-pick-folder="${f.name}">${esc(t('m.folder'))}</button></span>`
-      : `<input name="${f.name}" value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" spellcheck="false">`}</label>`).join('')}
+      : `<input name="${f.name}" value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" spellcheck="false">`}</div>`).join('')}
     <div class="form-error"></div><div class="modal-actions"><button type="button" class="btn" data-cancel>${esc(t('m.cancel'))}</button><button class="btn ${danger ? 'danger' : 'primary'}">${esc(submit)}</button></div></form></div>`;
   document.addEventListener('keydown', onKey);
   const form = $('form', root);
   form.addEventListener('click', async e => {
     if (e.target.closest('[data-cancel]')) close();
+    const ico = e.target.closest('[data-icon-val]');
+    if (ico) {
+      const fn = ico.dataset.iconField, val = ico.dataset.iconVal;
+      form.elements[fn].value = val;
+      form.querySelectorAll(`[data-icon-field="${fn}"]`).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.iconVal === val)));
+      return;
+    }
     const pick = e.target.dataset.pick, pickF = e.target.dataset.pickFolder;
     if (pick || pickF) { const p = await api.pick_path(!!pickF); if (p) form.elements[pick || pickF].value = p; }
   });
@@ -356,6 +446,7 @@ function bindEvents() {
     if (!el || el.closest('#modal-root')) return;
     const d = el.dataset;
     if (el.id === 'open-settings') { S.page = S.page === 'settings' ? 'library' : 'settings'; renderPage(); renderNav(); if (S.page === 'settings') { loadDownloadInfo(); loadNetworkInfo(); } }
+    else if (el.id === 'side-tray') { await api.hide_to_tray(false); }
     else if ('closeSettings' in d) { showLibrary(); renderNav(); }
     else if (d.dl) downloadAction(d.dl);
     else if (d.net || d.netMode) networkAction(d.net, d.netMode);
@@ -384,11 +475,19 @@ function bindEvents() {
     else if (d.sort) { S.sort = { key: d.sort, dir: S.sort.key === d.sort ? -S.sort.dir : 1 }; renderTable(); }
     else if (d.url) report(await api.open_url(d.url));
     else if (d.action) detailAction(d.action);
-    else if (d.rename) modal({ title: t('m.renamecat'), fields: [{ name: 'name', label: t('m.catname'), value: catName(d.rename) }], submit: t('m.save'),
-      onSubmit: async f => { if (f.name.trim() === catName(d.rename)) return { ok: true }; const r = await api.rename_category(d.rename, f.name); if (r.ok) { if (S.category === d.rename) S.category = f.name.trim(); await refresh(); renderDetail(true); } return r; } });
+    else if (d.rename) modal({ title: t('m.renamecat'), fields: [
+      { name: 'name', label: t('m.catname'), value: catName(d.rename) },
+      { name: 'icon', label: t('m.caticon'), icons: true, value: catIconId(d.rename) },
+    ], submit: t('m.save'),
+      onSubmit: async f => {
+        const nextName = f.name.trim() === catName(d.rename) ? d.rename : f.name.trim();
+        const r = await api.rename_category(d.rename, nextName, f.icon);
+        if (r.ok) { if (S.category === d.rename) S.category = nextName; await refresh(); renderDetail(true); }
+        return r;
+      } });
     else if (d.removeCat) modal({ title: t('m.delcat', { c: catName(d.removeCat) }), text: t('m.delcatdesc'), submit: t('m.delete'), danger: true,
       onSubmit: async () => { const r = await api.delete_category(d.removeCat); if (r.ok) { await refresh(); renderDetail(true); } return r; } });
-    else if (d.id) { S.selected = S.selected === d.id ? null : d.id; document.querySelectorAll('#rows tr').forEach(r => r.classList.toggle('selected', r.dataset.id === S.selected)); renderDetail(true); }
+    else if (d.id) { S.selected = S.selected === d.id ? null : d.id; document.querySelectorAll('#rows tr').forEach(r => r.classList.toggle('selected', r.dataset.id === S.selected)); if (S.selected) queueIconIds([S.selected]); renderDetail(true); }
   });
   $('#rows').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.id) e.target.click(); });
   $('#detail').addEventListener('change', e => { const f = e.target.dataset.field; if (f) saveField(f, e.target.value); });
@@ -399,13 +498,17 @@ function bindEvents() {
   $('#settings').addEventListener('input', e => { if (e.target.id === 'set-accent') applyTheme({ ...S.settings, accent: e.target.value }); });
   $('#search').addEventListener('input', e => { S.q = e.target.value.trim(); renderTable(); });
   $('#rescan').addEventListener('click', async () => { await api.rescan(); await refresh(); poll(); });
+  $('#bg-update').addEventListener('click', () => { if (Q.state.running || Q.state.counts?.ready) openQueueModal(); else openBatchUpdateModal(); });
   $('#check').addEventListener('click', async () => {
     S.autoChecked = true;
     await api.check_updates(true); await refresh();
     if (S.check.running) poll(); else toast(t('t.nocheck'));
   });
-  $('#add-category').addEventListener('click', () => modal({ title: t('m.addcat'), fields: [{ name: 'name', label: t('m.catname'), placeholder: t('m.catph') }], submit: t('m.add'),
-    onSubmit: async f => { const r = await api.add_category(f.name); if (r.ok) await refresh(); return r; } }));
+  $('#add-category').addEventListener('click', () => modal({ title: t('m.addcat'), fields: [
+    { name: 'name', label: t('m.catname'), placeholder: t('m.catph') },
+    { name: 'icon', label: t('m.caticon'), icons: true, value: 'tag' },
+  ], submit: t('m.add'),
+    onSubmit: async f => { const r = await api.add_category(f.name, f.icon); if (r.ok) await refresh(); return r; } }));
   $('#add-app').addEventListener('click', () => modal({ title: t('m.addapp'), fields: [
     { name: 'name', label: t('m.name'), placeholder: t('m.required') },
     { name: 'path', label: t('m.path'), pick: true, placeholder: t('m.pathph') },
@@ -428,6 +531,13 @@ function bindEvents() {
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (S.settings.mode === 'system') { applyTheme(S.settings); renderPage(); }
   });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && api) {
+      refresh();
+      if (typeof syncQueueState === 'function') syncQueueState();
+      if (iconPending.size && !iconFlushTimer) iconFlushTimer = setTimeout(flushIconQueue, 30);
+    }
+  });
 }
 
 let booted = false;
@@ -438,7 +548,9 @@ async function boot() {
   bindEvents();
   const first = await api.bootstrap();
   S.version = first.version; S.dataPath = first.data_path;
+  const bv = $('#brand-ver'); if (bv) bv.textContent = 'v' + S.version;
   apply(first);
+  if (typeof syncQueueState === 'function') syncQueueState();
   poll();
 }
 window.addEventListener('pywebviewready', boot);

@@ -140,6 +140,7 @@ function upRender() {
     ${UP.error ? `<p class="form-error">${esc(UP.error)}</p>` : ''}
     <div class="modal-actions"><button class="btn" data-up="close">${esc(t('m.cancel'))}</button>
       ${rel ? `<button class="btn" data-url="${esc(rel.url)}">${esc(t('d.releases'))}</button>` : ''}
+      <button class="btn" data-up="enqueue" ${asset ? '' : 'disabled'}>${esc(t('q.add_bg'))}</button>
       <button class="btn primary" data-up="start" ${asset ? '' : 'disabled'}>${esc(asset ? upActionLabel(asset.action) : t('u.act_reveal'))}</button></div>`;
   root.innerHTML = `<div class="overlay"><div class="modal wide" role="dialog" aria-modal="true" aria-label="${esc(t('u.title', { n: UP.item.name }))}">
     <h2>${esc(t('u.title', { n: UP.item.name }))}</h2>${body}</div></div>`;
@@ -186,6 +187,12 @@ document.addEventListener('click', async e => {
   if (act === 'back') { UP.task = null; upRender(); }
   if (act === 'cancel') await api.cancel_update();
   if (act === 'reveal') report(await api.reveal_update());
+  if (act === 'enqueue') {
+    const spec = { item_id: UP.item.id, tag: UP.tag, asset: UP.asset };
+    upClose();
+    await startBatchQueue([spec], false);
+    return;
+  }
   if (act === 'start') {
     UP.error = '';
     const r = await api.start_update(UP.item.id, UP.tag, UP.asset);

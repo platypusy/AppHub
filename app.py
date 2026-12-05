@@ -7,6 +7,7 @@ import webbrowser
 import webview
 
 import core
+import tray
 import updater
 
 APP_VERSION = core.APP_VERSION
@@ -18,17 +19,18 @@ class Api:
         self._hub = hub
         self._window = None
         self._updater = updater.Updater(hub)
+        self._tray = tray.TrayController(hub, self._updater)
 
     def bootstrap(self):
         hub = self._hub
-        hub.start_scan()
+        hub.start_scan(force=False)
         return {**hub.snapshot(), "version": APP_VERSION, "data_path": core.DATA_PATH}
 
     def state(self):
         return self._hub.snapshot()
 
     def rescan(self):
-        return self._hub.start_scan()
+        return self._hub.start_scan(force=True)
 
     def check_updates(self, force=True):
         return self._hub.start_check(bool(force))
@@ -67,6 +69,27 @@ class Api:
     def reveal_update(self):
         return self._updater.reveal()
 
+    def queue_state(self):
+        return self._updater.queue_state()
+
+    def enqueue_updates(self, specs):
+        return self._updater.enqueue(specs or [])
+
+    def cancel_queue(self, item_id=None):
+        return self._updater.cancel_queue(item_id)
+
+    def clear_queue(self):
+        return self._updater.clear_queue()
+
+    def run_queue_item(self, item_id):
+        return self._updater.run_queue_item(item_id)
+
+    def reveal_queue_item(self, item_id):
+        return self._updater.reveal_queue_item(item_id)
+
+    def hide_to_tray(self, notify=True):
+        return self._tray.hide_to_tray(bool(notify))
+
     def network_info(self):
         return self._hub.network_info()
 
@@ -104,11 +127,11 @@ class Api:
     def update_item(self, item_id, fields):
         return self._hub.update_item(item_id, fields or {})
 
-    def add_category(self, name):
-        return self._hub.add_category(name)
+    def add_category(self, name, icon=""):
+        return self._hub.add_category(name, icon)
 
-    def rename_category(self, old, new):
-        return self._hub.rename_category(old, new)
+    def rename_category(self, old, new, icon=None):
+        return self._hub.rename_category(old, new, icon)
 
     def delete_category(self, name):
         return self._hub.delete_category(name)
@@ -164,6 +187,7 @@ def main():
     window = webview.create_window("AppHub", os.path.join(WEB_DIR, "index.html"), js_api=api,
                                    width=1320, height=840, min_size=(980, 620))
     api._window = window
+    api._tray.attach(window)
     webview.start()
 
 

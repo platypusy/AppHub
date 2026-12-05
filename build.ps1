@@ -31,6 +31,7 @@ if ($LASTEXITCODE -ne 0) { throw 'icon generation failed' }
   --icon (Join-Path $root 'apphub.ico') `
   --add-data "$(Join-Path $root 'web');web" `
   --add-data "$(Join-Path $root 'catalog.json');." `
+  --add-data "$(Join-Path $root 'apphub.ico');." `
   --paths $root `
   --distpath $root --workpath (Join-Path $work 'build') --specpath $work `
   (Join-Path $root 'app.py')

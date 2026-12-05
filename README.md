@@ -1,6 +1,6 @@
 # AppHub
 
-在一个窗口里查看 Windows 上安装的软件，并检查和下载 GitHub 软件的更新。当前版本 **v1.6.0**，更新内容见 [CHANGELOG](CHANGELOG.md)。
+在一个窗口里查看 Windows 上安装的软件，并检查和下载 GitHub 软件的更新。当前版本 **v1.7.0**，更新内容见 [CHANGELOG](CHANGELOG.md)。
 
 ## 功能
 
@@ -9,6 +9,7 @@
 - **GitHub 更新**：按版本号比较，可选正式版或测试版，支持跳过指定版本，自动推荐适合 Windows 的文件；并支持检查 AppHub 自身更新。
 - **下载校验**：只接受该仓库在 GitHub 上的发行文件；GitHub 提供 SHA-256 时核对，并显示数字签名状态。
 - **不静默安装**：安装程序由你确认后打开；免安装版解压到新文件夹，旧文件夹保留。
+- **后台批量更新与托盘进度**：确认待更新列表后一键转入后台顺序下载与校验（免安装版自动解压，安装程序下载就绪待确认）；关闭窗口时自动收起到系统托盘，右键托盘图标即可查看实时总进度与逐项状态。
 - **网络**：系统代理、直接连接或自定义 HTTP / HTTPS / SOCKS5 代理（支持用户名密码验证）。
 - **界面**：简体中文、繁體中文、English、日本語、Français、Русский；多套配色与深浅色主题。
 
@@ -57,7 +58,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 ## 贡献者
 
 - [@platypusy](https://github.com/platypusy)
-- **Antigravity (Gemini)** — v1.6.0 协作开发（跳过版本、自身检查更新、SOCKS5 代理）
+- **Antigravity (Gemini)** — v1.6.0–v1.7.0 协作开发（跳过版本、自身检查更新、SOCKS5 代理、后台批量更新与系统托盘进度）
 - **Claude** — v1.5.0 初始版本协作开发
 
 ## 许可证

@@ -33,7 +33,7 @@ import glob
 import icons
 import sources
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 APP_REPO = "platypusy/AppHub"
 SELF_ID = "__apphub__"
 
@@ -46,6 +46,7 @@ LOCAL_CATALOG_PATH = os.path.join(APP_DIR, "catalog.local.json")  # 個人目錄
 
 NO_WINDOW = 0x08000000
 CHECK_TTL = 6 * 3600
+SCAN_TTL = 30 * 60
 FALLBACK_CATEGORY = "其他"
 DEFAULT_SETTINGS = {"language": "zh-Hant", "mode": "system", "palette": "paper", "accent": "",
                     "density": "comfortable", "font_scale": 100, "auto_check": True, "show_non_github": True,
@@ -73,6 +74,18 @@ ICON_ALIASES = {}
 def run(args, timeout=90):
     return subprocess.run(args, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
                           creationflags=NO_WINDOW)
+
+
+def trim_memory():
+    """提示 Windows 回收閒置實體記憶體工作集（視窗收起到托盤時降低系統佔用）。"""
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.SetProcessWorkingSetSize.argtypes = [wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t]
+        k32.SetProcessWorkingSetSize.restype = wintypes.BOOL
+        k32.SetProcessWorkingSetSize(k32.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+    except Exception:
+        pass
 
 
 def read_json(path, default=None):
@@ -508,13 +521,23 @@ def registry_paths(r, name):
 
 
 def build_inventory(catalog, custom):
-    registry = [r for r in read_registry() if not SKIP_REGISTRY.search(r["name"])]
-    appx = {a["Name"]: a for a in read_appx() if a.get("Name") not in SKIP_APPX}
-    winget = {}
-    for row in read_winget():
-        winget.setdefault(name_key(row["name"]), row)
-
-    steam_games = sources.read_steam()
+    with futures.ThreadPoolExecutor(max_workers=6) as pool:
+        f_reg = pool.submit(read_registry)
+        f_appx = pool.submit(read_appx)
+        f_winget = pool.submit(read_winget)
+        f_steam = pool.submit(sources.read_steam)
+        f_epic = pool.submit(sources.read_epic)
+        f_npm = pool.submit(read_npm)
+        f_shortcuts = pool.submit(sources.read_shortcuts)
+        registry = [r for r in f_reg.result() if not SKIP_REGISTRY.search(r["name"])]
+        appx = {a["Name"]: a for a in f_appx.result() if a.get("Name") not in SKIP_APPX}
+        winget = {}
+        for row in f_winget.result():
+            winget.setdefault(name_key(row["name"]), row)
+        steam_games = f_steam.result()
+        epic_games = f_epic.result()
+        npm_pkgs = f_npm.result()
+        shortcuts = f_shortcuts.result()
     steam_ids = {g["appid"] for g in steam_games}
     steam_names = {}
     for r in registry:
@@ -610,14 +633,14 @@ def build_inventory(catalog, custom):
                            needs_update=game["needs_update"], updated=game["updated"],
                            icon_src=[{"k": "img", "p": game["icon"]}] if game["icon"] else []))
 
-    for game in sources.read_epic():
+    for game in epic_games:
         exe = game["exe"] if os.path.isfile(game["exe"]) else ""
         key = re.sub(r"\W", "", game["id"])[:40]
         items.append(_item("epic-" + key, game["name"], "遊戲", "epic", version=game["version"], version_source="epic",
                            path=game["path"] if os.path.isdir(game["path"]) else "", exe=exe, publisher="Epic Games Store",
                            missing=not os.path.isdir(game["path"])))
 
-    for pkg in read_npm():
+    for pkg in npm_pkgs:
         items.append(_item("npm-" + hashlib.sha1(pkg["name"].encode()).hexdigest()[:10], pkg["name"], "開發工具", "npm",
                            version=pkg["version"], version_source="npm", path=pkg["path"],
                            homepage="https://www.npmjs.com/package/" + pkg["name"]))
@@ -630,7 +653,7 @@ def build_inventory(catalog, custom):
                            version_source="manual" if c.get("version") else "exe" if exe else "",
                            repo=c.get("repo", ""), homepage=c.get("homepage", ""),
                            missing=bool(path) and not os.path.exists(path), builtin=False))
-    attach_icons(items)
+    attach_icons(items, shortcuts=shortcuts)
     return items
 
 
@@ -658,9 +681,9 @@ def base_icon_sources(item):
     return out
 
 
-def attach_icons(items):
+def attach_icons(items, shortcuts=None):
     table = {}
-    for s in sources.read_shortcuts():
+    for s in (sources.read_shortcuts() if shortcuts is None else shortcuts):
         table.setdefault(name_key(s["n"]), s)
     for item in items:
         src = base_icon_sources(item)
@@ -698,16 +721,19 @@ def attach_icons(items):
         alias = by_name.get(ICON_ALIASES.get(item["name"], ""))
         if alias:
             item["icon_src"] = item["icon_src"] + alias["icon_src"]
-    # 驅動、執行環境這類元件沒有自己的圖示時，沿用同廠商軟體的圖示
+    # 驅動、執行環境這類元件沒有自己的圖示時，附加同廠商軟體的候選來源（延遲解碼，避免掃描期間同步解圖）
     family = {}
     for item in items:
         vendor = re.sub(r"[^a-z0-9\u3400-\u9fff]", "", item["publisher"].lower())
-        if vendor and "microsoft" not in vendor and vendor not in family and icons.uri(item["icon_src"]):
+        if vendor and "microsoft" not in vendor and vendor not in family and item["icon_src"]:
             family[vendor] = item["icon_src"]
     for item in items:
         vendor = re.sub(r"[^a-z0-9\u3400-\u9fff]", "", item["publisher"].lower())
-        if vendor in family and not icons.uri(item["icon_src"]):
-            item["icon_src"] = item["icon_src"] + family[vendor]
+        if vendor in family and family[vendor] is not item["icon_src"]:
+            seen = {(c.get("k"), os.path.normcase(c.get("p") or ""), c.get("i") or 0) for c in item["icon_src"]}
+            extra = [c for c in family[vendor] if (c.get("k"), os.path.normcase(c.get("p") or ""), c.get("i") or 0) not in seen]
+            if extra:
+                item["icon_src"] = item["icon_src"] + extra[:2]
 
 
 # ================================================================ GitHub 發行版
@@ -1091,6 +1117,7 @@ class Hub:
         data = read_json(DATA_PATH, {}) or {}
         self.data = {
             "categories": data.get("categories") or list(self.catalog["categories"]),
+            "category_icons": data.get("category_icons") if isinstance(data.get("category_icons"), dict) else {},
             "overrides": data.get("overrides", {}), "custom": data.get("custom", []),
             "releases": data.get("releases", {}), "homepages": data.get("homepages", {}),
             "inventory": data.get("inventory", []), "scanned_at": data.get("scanned_at", 0),
@@ -1230,6 +1257,7 @@ class Hub:
     def snapshot(self):
         with self.lock:
             return {"items": self.view(), "categories": list(self.data["categories"]),
+                    "category_icons": dict(self.data["category_icons"]),
                     "scanned_at": self.data["scanned_at"], "checked_at": self.data["checked_at"],
                     "scan": dict(self.scan_state), "check": dict(self.check_state),
                     "settings": dict(self.data["settings"]),
@@ -1241,9 +1269,11 @@ class Hub:
         return next((x for x in self.view() if x["id"] == item_id), None)
 
     # ---------- 背景工作
-    def start_scan(self):
+    def start_scan(self, force=True):
         with self.lock:
             if self.scan_state["running"]:
+                return False
+            if not force and self.data["inventory"] and (time.time() - self.data.get("scanned_at", 0)) < SCAN_TTL:
                 return False
             self.scan_state = {"running": True, "error": ""}
         threading.Thread(target=self._scan, daemon=True).start()
@@ -1503,31 +1533,49 @@ class Hub:
             self.save()
         return {"ok": True}
 
-    def add_category(self, name):
+    def _clean_icon_id(self, icon):
+        val = str(icon or "").strip()
+        return val if re.fullmatch(r"[a-z0-9_-]{1,24}", val) else ""
+
+    def add_category(self, name, icon=""):
         name = (name or "").strip()[:20]
+        icon_id = self._clean_icon_id(icon)
         with self.lock:
             if not name:
                 return {"ok": False, "error": "category_required"}
             if name in self.data["categories"]:
                 return {"ok": False, "error": "category_exists"}
             self.data["categories"].insert(max(len(self.data["categories"]) - 1, 0), name)
+            if icon_id:
+                self.data["category_icons"][name] = icon_id
             self.save()
         return {"ok": True}
 
-    def rename_category(self, old, new):
+    def rename_category(self, old, new, icon=None):
         new = (new or "").strip()[:20]
+        icon_id = self._clean_icon_id(icon) if icon is not None else None
         with self.lock:
             cats = self.data["categories"]
             if old == FALLBACK_CATEGORY:
                 return {"ok": False, "error": "category_protected"}
             if old not in cats or not new:
                 return {"ok": False, "error": "category_required"}
-            if new in cats:
+            if new != old and new in cats:
                 return {"ok": False, "error": "category_exists"}
-            members = [x["id"] for x in self.view() if x["category"] == old]
-            cats[cats.index(old)] = new
-            for item_id in members:
-                self.data["overrides"].setdefault(item_id, {})["category"] = new
+            if new != old:
+                members = [x["id"] for x in self.view() if x["category"] == old]
+                cats[cats.index(old)] = new
+                for item_id in members:
+                    self.data["overrides"].setdefault(item_id, {})["category"] = new
+                prev_icon = self.data["category_icons"].pop(old, "")
+                final_icon = icon_id if icon_id is not None else prev_icon
+                if final_icon:
+                    self.data["category_icons"][new] = final_icon
+            elif icon_id is not None:
+                if icon_id:
+                    self.data["category_icons"][old] = icon_id
+                else:
+                    self.data["category_icons"].pop(old, None)
             self.save()
         return {"ok": True}
 
@@ -1537,6 +1585,7 @@ class Hub:
                 return {"ok": False, "error": "category_protected"}
             members = [x["id"] for x in self.view() if x["category"] == name]
             self.data["categories"].remove(name)
+            self.data["category_icons"].pop(name, None)
             for item_id in members:
                 self.data["overrides"].setdefault(item_id, {})["category"] = FALLBACK_CATEGORY
             self.save()
