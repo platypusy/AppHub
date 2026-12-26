@@ -34,7 +34,7 @@ import glob
 import icons
 import sources
 
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 APP_REPO = "platypusy/AppHub"
 SELF_ID = "__apphub__"
 

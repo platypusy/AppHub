@@ -1,6 +1,6 @@
 # AppHub
 
-在一个窗口里查看 Windows 上安装的软件，并检查和下载 GitHub 软件的更新。当前版本 **v1.7.0**，更新内容见 [CHANGELOG](CHANGELOG.md)。
+在一个窗口里查看 Windows 上安装的软件，并检查和下载 GitHub 软件的更新。当前版本 **v1.8.0**，更新内容见 [CHANGELOG](CHANGELOG.md)。
 
 ## 功能
 
@@ -58,7 +58,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 ## 贡献者
 
 - [@platypusy](https://github.com/platypusy)
-- **Antigravity (Gemini)** — v1.6.0–v1.7.0 协作开发（跳过版本、自身检查更新、SOCKS5 代理、后台批量更新与系统托盘进度）
+- **Antigravity (Gemini)** — v1.6.0–v1.8.0 协作开发（跳过版本、自身检查更新、SOCKS5 代理、后台批量更新、系统托盘进度、Fluent 2 界面与性能优化）
 - **Claude** — v1.5.0 初始版本协作开发
 
 ## 许可证
