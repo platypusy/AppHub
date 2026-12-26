@@ -6,6 +6,7 @@
 import base64
 import concurrent.futures as futures
 import ctypes
+import gc
 import hashlib
 import html
 import http.client
@@ -1268,6 +1269,13 @@ class Hub:
     def get(self, item_id):
         return next((x for x in self.view() if x["id"] == item_id), None)
 
+    def icon_sources(self, ids):
+        wanted = set(ids or [])
+        if not wanted:
+            return {}
+        with self.lock:
+            return {raw["id"]: raw.get("icon_src") for raw in self.data["inventory"] if raw["id"] in wanted}
+
     # ---------- 背景工作
     def start_scan(self, force=True):
         with self.lock:
@@ -1295,6 +1303,9 @@ class Hub:
         except Exception as e:
             with self.lock:
                 self.scan_state = {"running": False, "error": f"scan_failed|{e}"}
+        finally:
+            gc.collect()
+            trim_memory()
 
     def start_check(self, force=False):
         with self.lock:
@@ -1365,6 +1376,8 @@ class Hub:
             self.data["checked_at"] = time.time()
             self.save()
             self.check_state = {**self.check_state, "running": False, "error": error}
+        gc.collect()
+        trim_memory()
 
     # ---------- 設定
     def update_settings(self, fields):

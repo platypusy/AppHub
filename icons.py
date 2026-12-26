@@ -29,6 +29,7 @@ def _pil():
 
 SIZE = 64
 _CACHE_MAX = 450
+_MEM_CACHE_MAX = 160
 _cache = {}
 _disk_cache = None
 _disk_dirty = False
@@ -372,24 +373,31 @@ def uri(candidates):
         path = candidate.get("p") or ""
         kind = candidate.get("k")
         idx = int(candidate.get("i") or 0)
-        key = (kind, os.path.normcase(path), idx)
-        if key not in _cache:
-            dkey = f"{kind}|{key[1]}|{idx}"
-            mtime = _path_mtime(path) if path else 0
-            hit = disk.get(dkey) if mtime else None
+        norm_path = os.path.normcase(path)
+        dkey = f"{kind}|{norm_path}|{idx}"
+        mtime = _path_mtime(path) if path else 0
+        if mtime:
+            hit = disk.get(dkey)
             if hit and hit.get("m") == mtime:
-                _cache[key] = hit.get("u")
-            else:
-                try:
-                    im = load(candidate)
-                    val = _to_uri(im) if _usable(im) else None
-                except Exception:
-                    val = None
-                _cache[key] = val
-                if mtime and val:
-                    with _disk_lock:
-                        disk[dkey] = {"m": mtime, "u": val}
-                    _schedule_disk_flush()
+                val = hit.get("u")
+                if val:
+                    return val
+                continue
+        key = (kind, norm_path, idx)
+        if key not in _cache:
+            try:
+                im = load(candidate)
+                val = _to_uri(im) if _usable(im) else None
+            except Exception:
+                val = None
+            if mtime and val:
+                with _disk_lock:
+                    disk[dkey] = {"m": mtime, "u": val}
+                _schedule_disk_flush()
+                return val
+            if len(_cache) >= _MEM_CACHE_MAX:
+                _cache.pop(next(iter(_cache)), None)
+            _cache[key] = val
         if _cache[key]:
             return _cache[key]
     return None

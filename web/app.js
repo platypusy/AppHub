@@ -49,9 +49,17 @@ const catIconId = c => S.categoryIcons?.[c] || DEFAULT_CAT_ICON[c] || 'tag';
 const catIconSvg = c => ICON_LIB[catIconId(c)] || ICON_LIB.tag;
 
 const S = { items: [], categories: [], categoryIcons: {}, view: 'all', category: null, q: '', sort: { key: 'name', dir: 1 }, selected: null,
+  layout: (() => { try { return localStorage.getItem('apphub-layout') === 'grid' ? 'grid' : 'table'; } catch (e) { return 'table'; } })(),
+  sidebarCollapsed: (() => { try { return localStorage.getItem('apphub-sidebar') === 'collapsed'; } catch (e) { return false; } })(),
   icons: {}, requested: new Set(), scan: {}, check: {}, scannedAt: 0, checkedAt: 0, autoChecked: false, lastErrors: {},
   polling: false, settings: {}, lang: 'zh-Hant', page: 'library', version: '', dataPath: '',
-  selfUpdate: null, selfChecking: false, selfError: '' };
+  selfUpdate: null, selfChecking: false, selfError: '', dataSig: '' };
+let searchTimer = null;
+const QUICK_SVG = {
+  update: '<path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/>',
+  locate: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>',
+  empty: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+};
 let api = null;
 
 function t(key, vars) {
@@ -69,7 +77,7 @@ function errorText(msg) {
 function toast(text, error = false) {
   const el = document.createElement('div');
   el.className = 'toast' + (error ? ' error' : '');
-  el.textContent = text;
+  el.innerHTML = `<span class="toast-dot" aria-hidden="true"></span><span>${esc(text)}</span>`;
   $('#toasts').append(el);
   setTimeout(() => el.remove(), error ? 6000 : 2400);
 }
@@ -116,28 +124,71 @@ function renderStatic() {
   document.querySelectorAll('[data-i18n-title]').forEach(el => { el.title = t(el.dataset.i18nTitle); el.setAttribute('aria-label', el.title); });
 }
 
+function renderOverview(counts) {
+  const host = $('#stat-pills');
+  if (host) {
+    const chips = [
+      ['all', counts.all],
+      ...(S.settings.show_non_github !== false ? [['github', counts.github]] : []),
+      ['update', counts.update],
+    ];
+    host.innerHTML = chips.map(([id, n]) => {
+      const active = S.page === 'library' && S.view === id && !S.category;
+      const cls = ['stat-chip', active ? 'active' : '', id === 'update' && n > 0 ? 'has-updates' : ''].filter(Boolean).join(' ');
+      return `<button class="${cls}" data-view="${id}"><span class="stat-dot" aria-hidden="true"></span><span>${esc(t('nav.' + id))}</span><span class="stat-val">${n}</span></button>`;
+    }).join('');
+  }
+  document.querySelectorAll('.view-btn[data-layout]').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.layout === S.layout));
+  });
+}
+
+function setSidebarCollapsed(collapsed) {
+  S.sidebarCollapsed = !!collapsed;
+  document.documentElement.dataset.sidebar = S.sidebarCollapsed ? 'collapsed' : '';
+  const btn = $('#toggle-sidebar');
+  if (btn) btn.setAttribute('aria-expanded', String(!S.sidebarCollapsed));
+  try { localStorage.setItem('apphub-sidebar', S.sidebarCollapsed ? 'collapsed' : 'expanded'); } catch (e) {}
+}
+
 function renderNav() {
   const scoped = S.items.filter(inScope);
   const visible = scoped.filter(x => !x.hidden);
   const counts = { all: visible.length, github: visible.filter(x => x.repo).length, update: visible.filter(x => x.status === 'update').length, hidden: scoped.length - visible.length };
   const inLibrary = S.page === 'library';
   if (S.view === 'github' && S.settings.show_non_github === false) S.view = 'all';
-  $('#views').innerHTML = VIEWS.filter(id => id !== 'github' || S.settings.show_non_github !== false).map(id => `<div class="nav-row"><button class="nav-item ${inLibrary && S.view === id && !S.category ? 'active' : ''}" data-view="${id}">
-    ${navIcon(NAV_SVG[id] || NAV_SVG.all)}<span class="nav-label">${esc(t('nav.' + id))}</span><span class="nav-count ${id === 'update' && counts[id] ? 'alert' : ''}">${counts[id]}</span></button></div>`).join('');
+  $('#views').innerHTML = VIEWS.filter(id => id !== 'github' || S.settings.show_non_github !== false).map(id => {
+    const label = t('nav.' + id);
+    return `<div class="nav-row"><button class="nav-item ${inLibrary && S.view === id && !S.category ? 'active' : ''}" data-view="${id}" title="${esc(label)} (${counts[id]})">
+    ${navIcon(NAV_SVG[id] || NAV_SVG.all)}<span class="nav-label">${esc(label)}</span><span class="nav-count ${id === 'update' && counts[id] ? 'alert' : ''}">${counts[id]}</span></button></div>`;
+  }).join('');
+  renderOverview(counts);
   const base = S.view === 'hidden' ? scoped.filter(x => x.hidden) : visible;
   $('#categories').innerHTML = S.categories.map(c => {
     const n = base.filter(x => x.category === c).length;
     const label = catName(c);
     const tools = c === FALLBACK ? '' : `<span class="cat-actions"><button class="icon-btn" data-rename="${esc(c)}" title="${esc(t('m.renamecat'))}" aria-label="${esc(t('m.renamecat'))}: ${esc(label)}">✎</button><button class="icon-btn" data-remove-cat="${esc(c)}" title="${esc(t('m.delete'))}" aria-label="${esc(t('m.delete'))}: ${esc(label)}">×</button></span>`;
-    return `<div class="nav-row"><button class="nav-item ${inLibrary && S.category === c ? 'active' : ''}" data-category="${esc(c)}">${navIcon(catIconSvg(c))}<span class="nav-label" title="${esc(label)}">${esc(label)}</span><span class="nav-count">${n}</span></button>${tools}</div>`;
+    return `<div class="nav-row"><button class="nav-item ${inLibrary && S.category === c ? 'active' : ''}" data-category="${esc(c)}" title="${esc(label)} (${n})">${navIcon(catIconSvg(c))}<span class="nav-label">${esc(label)}</span><span class="nav-count">${n}</span></button>${tools}</div>`;
   }).join('');
   $('#open-settings').classList.toggle('active', S.page === 'settings');
+  $('#open-settings').title = t('nav.settings');
   const badge = $('#self-update-badge');
   if (badge) {
     const has = !!S.selfUpdate?.has_update;
     badge.hidden = !has;
     badge.textContent = has ? t('s.newbadge') : '';
   }
+}
+
+function quickActionsHtml(x) {
+  const acts = [];
+  if (x.repo && !x.missing) {
+    acts.push(`<button class="row-act" data-quick="update" data-qid="${esc(x.id)}" title="${esc(t(x.status === 'update' ? 'u.update' : 'u.choose'))}" aria-label="${esc(t(x.status === 'update' ? 'u.update' : 'u.choose'))}"><svg ${SVG_ATTR}>${QUICK_SVG.update}</svg></button>`);
+  }
+  if (x.path) {
+    acts.push(`<button class="row-act" data-quick="locate" data-qid="${esc(x.id)}" title="${esc(t('d.locate'))}" aria-label="${esc(t('d.locate'))}"><svg ${SVG_ATTR}>${QUICK_SVG.locate}</svg></button>`);
+  }
+  return acts.length ? `<span class="row-acts">${acts.join('')}</span>` : '';
 }
 
 function renderTable() {
@@ -148,14 +199,44 @@ function renderTable() {
   const list = sorted(S.items.filter(matches));
   $('#title').textContent = S.category ? catName(S.category) : t('nav.' + S.view);
   $('#count').textContent = t('count', { n: list.length });
-  $('#rows').innerHTML = list.map(x => `<tr data-id="${esc(x.id)}" class="${x.id === S.selected ? 'selected' : ''}" tabindex="0">
-    <td><div class="app-cell">${iconHtml(x)}<div class="app-text"><div class="app-name"><span class="nav-label">${esc(x.name)}</span>${x.repo ? '<span class="gh-tag">GitHub</span>' : ''}</div>
-    <div class="app-sub" title="${esc(x.path)}">${esc(x.repo || x.publisher || x.path || sourceLabel(x.source))}</div></div></div></td>
-    <td title="${esc(catName(x.category))}">${esc(catName(x.category))}</td><td class="mono" title="${esc(x.version)}">${x.version ? esc(x.version) : `<span class="muted">${esc(t('unknown'))}</span>`}</td>
-    <td class="mono" title="${esc(x.latest)}">${x.latest ? esc(x.latest) : '<span class="muted">—</span>'}</td><td>${pill(x.status)}</td></tr>`).join('');
+
+  const isGrid = S.layout === 'grid';
+  $('#app-table').hidden = isGrid || !list.length;
+  $('#cards').hidden = !isGrid || !list.length;
+
+  if (!isGrid) {
+    $('#rows').innerHTML = list.map(x => `<tr data-id="${esc(x.id)}" class="${x.id === S.selected ? 'selected' : ''}" tabindex="0">
+      <td><div class="app-cell">${iconHtml(x)}<div class="app-text"><div class="app-name"><span class="nav-label">${esc(x.name)}</span>${x.repo ? '<span class="gh-tag">GitHub</span>' : ''}</div>
+      <div class="app-sub" title="${esc(x.path)}">${esc(x.repo || x.publisher || x.path || sourceLabel(x.source))}</div></div></div></td>
+      <td title="${esc(catName(x.category))}"><span class="cat-tag"><svg ${SVG_ATTR}>${catIconSvg(x.category)}</svg><span>${esc(catName(x.category))}</span></span></td>
+      <td class="mono" title="${esc(x.version)}">${x.version ? esc(x.version) : `<span class="muted">${esc(t('unknown'))}</span>`}</td>
+      <td class="mono ${x.status === 'update' ? 'ver-new' : ''}" title="${esc(x.latest)}">${x.latest ? esc(x.latest) : '<span class="muted">—</span>'}</td>
+      <td><div class="status-cell">${pill(x.status)}${quickActionsHtml(x)}</div></td></tr>`).join('');
+    $('#cards').innerHTML = '';
+  } else {
+    $('#rows').innerHTML = '';
+    $('#cards').innerHTML = list.map(x => `<article class="app-card ${x.id === S.selected ? 'selected' : ''}" data-id="${esc(x.id)}" tabindex="0">
+      <div class="card-top">${iconHtml(x)}<div class="app-text">
+        <div class="app-name"><span class="nav-label">${esc(x.name)}</span>${x.repo ? '<span class="gh-tag">GitHub</span>' : ''}</div>
+        <div class="app-sub" title="${esc(x.path)}">${esc(x.repo || x.publisher || x.path || sourceLabel(x.source))}</div>
+      </div></div>
+      <div class="card-ver mono">
+        <span title="${esc(x.version)}">${x.version ? esc(x.version) : esc(t('unknown'))}</span>
+        ${x.latest ? `<span class="muted">→</span><span class="${x.status === 'update' ? 'ver-new' : ''}" title="${esc(x.latest)}">${esc(x.latest)}</span>` : ''}
+      </div>
+      <div class="card-foot">
+        <span class="cat-tag"><svg ${SVG_ATTR}>${catIconSvg(x.category)}</svg><span>${esc(catName(x.category))}</span></span>
+        <div class="card-acts">${pill(x.status)}</div>
+      </div>
+    </article>`).join('');
+  }
+
   const empty = $('#empty');
   empty.hidden = list.length > 0;
-  empty.textContent = S.scan.running && !S.items.length ? t('e.scanning') : S.q ? t('e.nomatch') : t('e.none');
+  if (!list.length) {
+    const msg = S.scan.running && !S.items.length ? t('e.scanning') : S.q ? t('e.nomatch') : t('e.none');
+    empty.innerHTML = `<span class="empty-ico" aria-hidden="true"><svg ${SVG_ATTR}>${QUICK_SVG.empty}</svg></span><span>${esc(msg)}</span>`;
+  }
   requestIcons(list);
 }
 
@@ -171,8 +252,9 @@ function flushIconQueue() {
   api.icons(ids).then(map => {
     Object.assign(S.icons, map);
     ids.forEach(id => {
-      const cell = document.querySelector(`tr[data-id="${CSS.escape(id)}"] .app-icon`);
-      if (cell && map[id]) cell.innerHTML = `<img src="${esc(map[id])}" alt="">`;
+      document.querySelectorAll(`[data-id="${CSS.escape(id)}"] .app-icon`).forEach(cell => {
+        if (map[id]) cell.innerHTML = `<img src="${esc(map[id])}" alt="">`;
+      });
     });
     if (map[S.selected]) renderDetail(true);
     if (iconPending.size) iconFlushTimer = setTimeout(flushIconQueue, 20);
@@ -206,8 +288,8 @@ function requestIcons(list) {
   } else {
     iconObserver.disconnect();
   }
-  document.querySelectorAll('#rows tr[data-id]').forEach(tr => {
-    if (need.has(tr.dataset.id)) iconObserver.observe(tr);
+  document.querySelectorAll('#rows tr[data-id], #cards .app-card[data-id]').forEach(el => {
+    if (need.has(el.dataset.id)) iconObserver.observe(el);
   });
 }
 
@@ -231,7 +313,7 @@ function renderDetail(force = false) {
     <button class="icon-btn" data-action="close" title="${esc(t('d.close'))}" aria-label="${esc(t('d.close'))}">×</button></div>
   ${x.notice ? `<div class="section"><div class="warn">${esc(I18N.en['n.' + x.notice] ? t('n.' + x.notice) : x.notice)}</div></div>` : ''}
   <div class="section"><h3>${esc(t('d.version'))}</h3>
-    <div class="version-compare"><div class="version-box"><small>${esc(t('d.current'))}</small><b>${esc(x.version || t('unknown'))}</b></div><span class="muted">→</span><div class="version-box"><small>${esc(t('d.latest'))}${x.published ? ' · ' + esc(x.published) : ''}</small><b>${esc(x.latest || '—')}</b></div></div>
+    <div class="version-compare"><div class="version-box"><small>${esc(t('d.current'))}</small><b>${esc(x.version || t('unknown'))}</b></div><span class="ver-arrow" aria-hidden="true">→</span><div class="version-box ${x.status === 'update' ? 'highlight' : ''}"><small>${esc(t('d.latest'))}${x.published ? ' · ' + esc(x.published) : ''}</small><b>${esc(x.latest || '—')}</b></div></div>
     ${x.status === 'update' && x.source === 'steam' ? `<div class="warn">${esc(t('n.steam_update'))}</div>` : ''}
     ${x.status === 'skipped' ? `<p class="skip-note">${esc(t('d.skipped_note', { v: x.skipped_version || x.latest }))}</p>` : ''}
     ${(x.status === 'update' && x.latest) || x.status === 'skipped' || (x.repo && !x.missing) ? `<div class="btn-row">
@@ -266,9 +348,9 @@ function renderDetail(force = false) {
 
 function renderStatus() {
   $('#rescan').disabled = !!S.scan.running;
-  $('#rescan').textContent = t(S.scan.running ? 'bar.scanning' : 'bar.rescan');
+  ($('#rescan-label') || $('#rescan')).textContent = t(S.scan.running ? 'bar.scanning' : 'bar.rescan');
   $('#check').disabled = !!S.check.running;
-  $('#check').textContent = S.check.running ? t('bar.checking', { d: S.check.done, t: S.check.total }) : t('bar.check');
+  ($('#check-label') || $('#check')).textContent = S.check.running ? t('bar.checking', { d: S.check.done, t: S.check.total }) : t('bar.check');
   $('#status-left').textContent = S.scan.running ? t('sb.scanning') : S.check.running ? t('sb.checking', { d: S.check.done, t: S.check.total }) : t('sb.total', { n: S.items.length });
   $('#status-right').textContent = t('sb.last', { s: fmtTime(S.scannedAt), c: fmtTime(S.checkedAt) });
 }
@@ -339,6 +421,10 @@ function applySettings(settings) {
   S.lang = resolveLanguage(settings.language);
   applyTheme(settings);
 }
+function snapshotSignature(snap) {
+  const itemsSig = snap.items.map(x => `${x.id}|${x.version}|${x.latest}|${x.status}|${x.category}|${x.hidden ? 1 : 0}|${x.skipped_version || ''}|${x.note || ''}|${x.homepage || ''}`).join('\n');
+  return JSON.stringify([snap.categories, snap.category_icons, snap.settings, snap.self_update?.latest, snap.self_update?.has_update, snap.scan.running]) + '\n' + itemsSig;
+}
 function apply(snap) {
   const changed = JSON.stringify(snap.settings) !== JSON.stringify(S.settings);
   if (S.scan.running && !snap.scan.running) S.requested = new Set(Object.keys(S.icons));
@@ -354,7 +440,14 @@ function apply(snap) {
     if (msg && S.lastErrors[k] !== msg) toast(errorText(msg), true);
     S.lastErrors[k] = msg;
   }
-  renderAll();
+  const sig = snapshotSignature(snap);
+  if (sig !== S.dataSig || changed) {
+    S.dataSig = sig;
+    renderAll();
+  } else {
+    renderStatus();
+    if (typeof renderQueueBar === 'function') renderQueueBar();
+  }
   if (changed) renderPage();
 }
 async function refresh() { apply(await api.state()); }
@@ -426,7 +519,7 @@ async function saveField(field, value) {
 }
 async function detailAction(action) {
   const x = current();
-  if (action === 'close') { S.selected = null; renderTable(); renderDetail(); return; }
+  if (action === 'close') { S.selected = null; document.querySelectorAll('#rows tr.selected, #cards .app-card.selected').forEach(r => r.classList.remove('selected')); renderDetail(); return; }
   if (!x) return;
   if (action === 'update') { openUpdater(x); return; }
   if (action === 'skip' && x.latest) { if (report(await api.update_item(x.id, { skipped_version: x.latest }))) { toast(t('t.skipped', { v: x.latest })); await refresh(); renderDetail(true); } return; }
@@ -442,9 +535,23 @@ function showLibrary() { if (S.page !== 'library') { S.page = 'library'; renderP
 
 function bindEvents() {
   document.addEventListener('click', async e => {
-    const el = e.target.closest('button, tr[data-id]');
+    const el = e.target.closest('button, tr[data-id], .app-card[data-id]');
     if (!el || el.closest('#modal-root')) return;
     const d = el.dataset;
+    if (d.quick) {
+      const target = S.items.find(x => x.id === d.qid);
+      if (!target) return;
+      if (d.quick === 'update') openUpdater(target);
+      else if (d.quick === 'locate') report(await api.open_location(target.id));
+      return;
+    }
+    if (d.layout) {
+      S.layout = d.layout === 'grid' ? 'grid' : 'table';
+      try { localStorage.setItem('apphub-layout', S.layout); } catch (err) {}
+      renderNav(); renderTable();
+      return;
+    }
+    if (el.id === 'toggle-sidebar') { setSidebarCollapsed(!S.sidebarCollapsed); return; }
     if (el.id === 'open-settings') { S.page = S.page === 'settings' ? 'library' : 'settings'; renderPage(); renderNav(); if (S.page === 'settings') { loadDownloadInfo(); loadNetworkInfo(); } }
     else if (el.id === 'side-tray') { await api.hide_to_tray(false); }
     else if ('closeSettings' in d) { showLibrary(); renderNav(); }
@@ -487,16 +594,22 @@ function bindEvents() {
       } });
     else if (d.removeCat) modal({ title: t('m.delcat', { c: catName(d.removeCat) }), text: t('m.delcatdesc'), submit: t('m.delete'), danger: true,
       onSubmit: async () => { const r = await api.delete_category(d.removeCat); if (r.ok) { await refresh(); renderDetail(true); } return r; } });
-    else if (d.id) { S.selected = S.selected === d.id ? null : d.id; document.querySelectorAll('#rows tr').forEach(r => r.classList.toggle('selected', r.dataset.id === S.selected)); if (S.selected) queueIconIds([S.selected]); renderDetail(true); }
+    else if (d.id) { S.selected = S.selected === d.id ? null : d.id; document.querySelectorAll('#rows tr, #cards .app-card').forEach(r => r.classList.toggle('selected', r.dataset.id === S.selected)); if (S.selected) queueIconIds([S.selected]); renderDetail(true); }
   });
   $('#rows').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.id) e.target.click(); });
+  $('#cards').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.id) e.target.click(); });
   $('#detail').addEventListener('change', e => { const f = e.target.dataset.field; if (f) saveField(f, e.target.value); });
   $('#settings').addEventListener('change', e => {
     if (e.target.id === 'set-language') setSetting('language', e.target.value);
     if (e.target.id === 'set-accent') setSetting('accent', e.target.value);
   });
   $('#settings').addEventListener('input', e => { if (e.target.id === 'set-accent') applyTheme({ ...S.settings, accent: e.target.value }); });
-  $('#search').addEventListener('input', e => { S.q = e.target.value.trim(); renderTable(); });
+  $('#search').addEventListener('input', e => {
+    const val = e.target.value.trim();
+    clearTimeout(searchTimer);
+    if (!val) { S.q = ''; renderTable(); return; }
+    searchTimer = setTimeout(() => { S.q = val; renderTable(); }, 110);
+  });
   $('#rescan').addEventListener('click', async () => { await api.rescan(); await refresh(); poll(); });
   $('#bg-update').addEventListener('click', () => { if (Q.state.running || Q.state.counts?.ready) openQueueModal(); else openBatchUpdateModal(); });
   $('#check').addEventListener('click', async () => {
@@ -523,6 +636,7 @@ function bindEvents() {
   } }));
   document.addEventListener('keydown', e => {
     if (e.ctrlKey && e.key.toLowerCase() === 'f') { e.preventDefault(); showLibrary(); renderNav(); $('#search').focus(); $('#search').select(); }
+    if (e.ctrlKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setSidebarCollapsed(!S.sidebarCollapsed); }
     if (e.key === 'Escape' && !$('#modal-root').children.length) {
       if (S.page === 'settings') { showLibrary(); renderNav(); }
       else if (S.selected) detailAction('close');
@@ -545,6 +659,7 @@ async function boot() {
   if (booted || !window.pywebview?.api) return;
   booted = true;
   api = window.pywebview.api;
+  setSidebarCollapsed(S.sidebarCollapsed);
   bindEvents();
   const first = await api.bootstrap();
   S.version = first.version; S.dataPath = first.data_path;

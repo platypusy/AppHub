@@ -24,18 +24,19 @@ function renderQueueBar() {
   const updatable = updatableGithubApps();
 
   if (btn) {
+    const lbl = $('#bg-update-label') || btn;
     if (q.running) {
       btn.hidden = false;
-      btn.textContent = t('q.btn_running', { p: q.percent });
-      btn.className = 'btn primary';
+      lbl.textContent = t('q.btn_running', { p: q.percent });
+      btn.className = 'btn primary has-ico';
     } else if (q.counts?.ready) {
       btn.hidden = false;
-      btn.textContent = t('q.btn_ready', { n: q.counts.ready });
-      btn.className = 'btn primary';
+      lbl.textContent = t('q.btn_ready', { n: q.counts.ready });
+      btn.className = 'btn primary has-ico';
     } else if (updatable.length) {
       btn.hidden = false;
-      btn.textContent = t('q.btn_batch', { n: updatable.length });
-      btn.className = 'btn';
+      lbl.textContent = t('q.btn_batch', { n: updatable.length });
+      btn.className = 'btn has-ico';
     } else {
       btn.hidden = true;
     }

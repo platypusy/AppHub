@@ -39,13 +39,12 @@ class Api:
         return self._hub.check_self_update(bool(force))
 
     def icons(self, ids):
-        wanted = set(ids or [])
+        sources = self._hub.icon_sources(ids)
         result = {}
-        for item in self._hub.view():
-            if item["id"] in wanted:
-                uri = core.icons.uri(item.get("icon_src"))
-                if uri:
-                    result[item["id"]] = uri
+        for item_id, icon_src in sources.items():
+            uri = core.icons.uri(icon_src)
+            if uri:
+                result[item_id] = uri
         return result
 
     def list_releases(self, item_id):
